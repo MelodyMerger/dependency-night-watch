@@ -2,29 +2,70 @@ import test from 'node:test';
 import assert from 'node:assert';
 import { runMechanic } from '../src/mechanic.mjs';
 
-test('runMechanic performs git workflow and runs tirion with timeout', async () => {
+test('runMechanic green minor update (Tirion not called)', async () => {
   const commands = [];
-  const fakeExec = async (cmd, args, options) => {
-    commands.push({ cmd, args, options });
-    if (cmd === 'git') {
-      return { code: 0, stdout: '', stderr: '' };
-    }
-    if (cmd === 'tirion') {
-      return { code: 0, stdout: 'Tirion update successful', stderr: '' };
+  const fakeExec = async (cmd, args) => {
+    commands.push({ cmd, args });
+    return { code: 0, stdout: '', stderr: '' };
+  };
+
+  const decision = { package: 'lodash', version: '4.17.21' };
+  const scoutContent = [{ name: 'lodash', current: '4.17.15', type: 'dependencies' }];
+  const result = await runMechanic({ targetDir: 'work/target', decision, scoutContent, exec: fakeExec });
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.tirionUsed, false);
+  assert.ok(!commands.some(c => c.cmd === 'tirion'));
+});
+
+test('runMechanic red minor update (Tirion called)', async () => {
+  const commands = [];
+  const fakeExec = async (cmd, args) => {
+    commands.push({ cmd, args });
+    if (cmd === 'npm' && args.includes('test')) {
+      return { code: 1, stdout: '', stderr: 'Tests failed' };
     }
     return { code: 0, stdout: '', stderr: '' };
   };
 
-  const decision = { package: 'lodash', version: '4.17.21', risk: 'high', reason: 'test' };
-  const cfg = { TIRION_BIN: 'tirion', TIRION_MODEL: 'gemini-3.5-flash' };
+  const decision = { package: 'lodash', version: '4.17.21' };
+  const scoutContent = [{ name: 'lodash', current: '4.17.15', type: 'dependencies' }];
+  const result = await runMechanic({ targetDir: 'work/target', decision, scoutContent, exec: fakeExec });
 
-  const result = await runMechanic({ targetDir: 'work/target', decision, exec: fakeExec, cfg });
   assert.strictEqual(result.ok, true);
-  assert.strictEqual(result.branch, 'night-watch/lodash-4.17.21');
-  assert.strictEqual(result.tirionSummary, 'Tirion update successful');
-  assert.ok(commands.some(c => c.cmd === 'git' && c.args.includes('reset')));
-  assert.ok(commands.some(c => c.cmd === 'tirion' && c.options?.timeoutMs === 12 * 60 * 1000));
-  assert.ok(commands.some(c => c.cmd === 'tirion' && c.args.includes('--allow-network=registry.npmjs.org')));
-  assert.ok(commands.some(c => c.cmd === 'tirion' && c.args.includes('--access') && c.args.includes('auto')));
-  assert.ok(commands.some(c => c.cmd === 'tirion' && c.args.includes('--no-memory-auto-save')));
+  assert.strictEqual(result.tirionUsed, true);
+  assert.ok(commands.some(c => c.cmd === 'tirion'));
+});
+
+test('runMechanic major update (Tirion called even if tests pass)', async () => {
+  const commands = [];
+  const fakeExec = async (cmd, args) => {
+    commands.push({ cmd, args });
+    return { code: 0, stdout: '', stderr: '' };
+  };
+
+  const decision = { package: 'lodash', version: '5.0.0' };
+  const scoutContent = [{ name: 'lodash', current: '4.17.15', type: 'dependencies' }];
+  const result = await runMechanic({ targetDir: 'work/target', decision, scoutContent, exec: fakeExec });
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.tirionUsed, true);
+  assert.ok(commands.some(c => c.cmd === 'tirion'));
+});
+
+test('runMechanic npm install failure', async () => {
+  const fakeExec = async (cmd, args) => {
+    if (cmd === 'npm' && args.includes('install') && args.includes('lodash@4.17.21')) {
+      return { code: 1, stdout: '', stderr: 'npm ERR! peer dependency conflict' };
+    }
+    return { code: 0, stdout: '', stderr: '' };
+  };
+
+  const decision = { package: 'lodash', version: '4.17.21' };
+  const scoutContent = [{ name: 'lodash', current: '4.17.15', type: 'dependencies' }];
+  const result = await runMechanic({ targetDir: 'work/target', decision, scoutContent, exec: fakeExec });
+
+  assert.strictEqual(result.ok, false);
+  assert.strictEqual(result.tirionUsed, false);
+  assert.ok(result.error.includes('npm install package failed'));
 });

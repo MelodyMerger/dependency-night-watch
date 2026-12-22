@@ -3,7 +3,7 @@
 Autonomous overnight npm package updates using Omega agents and Tirion, supporting Windows and Linux.
 
 ## What It Does
-Dependency Night Watch runs an automated overnight loop that inspects outdated and vulnerable npm packages in a target repository, prioritizes updates via LLM triage, hands updates to Tirion for code patching and testing, validates the result, commits and merges successful updates, and generates a morning report.
+Dependency Night Watch runs an automated overnight loop that inspects outdated and vulnerable npm packages in a target repository, prioritizes updates via LLM triage, attempts package installation and test verification directly via the Mechanic, invokes Tirion when tests fail or major bumps occur, validates the result, commits and merges successful updates, and generates a morning report.
 
 ## Crew Table
 
@@ -11,13 +11,13 @@ Dependency Night Watch runs an automated overnight loop that inspects outdated a
 | --- | --- | --- |
 | **Scout** | Runs `npm outdated --json` and `npm audit --json` | Tool step (`npm` execution) |
 | **Triage** | Selects best package/version to update based on risk & version bump type | LLM agent step (Gemini) |
-| **Mechanic** | Creates git branch and invokes Tirion headless to update package and fix tests | Tool step (Tirion CLI) |
-| **Inspector** | Independently verifies version change, test pass, and clean git state; merges to main | Tool step (`npm test`, git) |
-| **Reporter** | Summarizes the cycle into ledger and morning report | LLM agent step (Gemini) |
+| **Mechanic** | Installs package via `npm install`, runs tests, and conditionally invokes Tirion for major bumps or test failures | Tool step (`npm`, Tirion CLI) |
+| **Inspector** | Independently verifies version change, test pass, and clean git state (with strict test/ and version change validation); merges to main | Tool step (`npm test`, git) |
+| **Reporter** | Summarizes the cycle into ledger and morning report (including Tirion usage status) | LLM agent step (Gemini) |
 
 ## How Omega and Tirion Are Used
 - **Omega (`@future-agi/omega-core`)**: Manages workflow orchestration, checkpoints (`workflow.checkpointed` event saved atomically to `state/checkpoint.json`), and resumable execution across process interruptions.
-- **Tirion (`tirion`)**: Headless coding assistant invoked by the Mechanic step to update specific packages, fix broken tests, and verify builds without human intervention.
+- **Tirion (`tirion`)**: Headless coding assistant conditionally invoked by the Mechanic step for major version bumps or test failures to fix broken tests and verify builds without human intervention.
 
 ## Setup
 1. Install dependencies:

@@ -68,6 +68,32 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
     return { outcome: 'needs_human', reason: `Unauthorized files changed: ${unauthorized.join(', ')}`, commit: null, sonar: null };
   }
 
+  // Check if changes touch test/ without Tirion having been used
+  const touchesTest = uniqueFiles.some(f => f.replace(/\\/g, '/').startsWith('test/'));
+  if (touchesTest && !mechanic?.tirionUsed) {
+    await cleanupFailure(targetDir, exec, mechanic?.branch);
+    return { outcome: 'needs_human', reason: 'Changes to test/ require Tirion usage', commit: null, sonar: null };
+  }
+
+  // Check package version in package.json matches decision.version
+  try {
+    const pkgJsonPath = path.join(targetDir, 'package.json');
+    if (fs.existsSync(pkgJsonPath)) {
+      const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+      const verInDeps = pkgJson.dependencies?.[decision.package] || pkgJson.devDependencies?.[decision.package];
+      if (verInDeps) {
+        const cleanVerInDeps = verInDeps.replace(/^[~^]/, '');
+        const cleanDecisionVer = decision.version.replace(/^[~^]/, '');
+        if (cleanVerInDeps !== cleanDecisionVer) {
+          await cleanupFailure(targetDir, exec, mechanic?.branch);
+          return { outcome: 'needs_human', reason: `Package version in package.json (${verInDeps}) does not match decision version (${decision.version})`, commit: null, sonar: null };
+        }
+      }
+    }
+  } catch (err) {
+    // ignore
+  }
+
   // 4. Commit and merge into main
   const addRes = await exec('git', ['add', '-A'], { cwd: targetDir });
   if (addRes.code !== 0) {

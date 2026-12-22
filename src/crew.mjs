@@ -58,7 +58,7 @@ function createMechanicTool({ exec, cfg, log }) {
         return { skipped: true, decision };
       }
       log('mechanic', `Mechanic starting update for ${decision.package} to ${decision.version}`);
-      const res = await runMechanic({ targetDir, decision, exec, cfg });
+      const res = await runMechanic({ targetDir, decision, scoutContent, exec, cfg });
       log('mechanic', `Mechanic finished update for ${decision.package}: ok=${res.ok}`);
       return { ...res, decision };
     }
@@ -91,7 +91,8 @@ function createInspectorTool({ exec, cfg, log }) {
         reason: res.reason,
         timestamp: new Date().toISOString(),
         commit: res.commit,
-        sonar: res.sonar
+        sonar: res.sonar,
+        tirionUsed: Boolean(mechanicResult?.tirionUsed)
       });
 
       return res;

@@ -35,7 +35,8 @@ export function renderReport({ ledger, events = [] } = {}) {
     md += `*None*\n\n`;
   } else {
     for (const u of updated) {
-      md += `- **${u.package}** -> v${u.version} (Commit: \`${u.commit || 'N/A'}\`)\n  - Reason: ${u.reason}\n  - Time: ${u.timestamp}\n`;
+      const tirionStr = u.tirionUsed ? 'Yes' : 'No';
+      md += `- **${u.package}** -> v${u.version} (Commit: \`${u.commit || 'N/A'}\`, Tirion used: ${tirionStr})\n  - Reason: ${u.reason}\n  - Time: ${u.timestamp}\n`;
       if (u.note) {
         md += `  - Note: ${u.note}\n`;
       }
@@ -48,7 +49,8 @@ export function renderReport({ ledger, events = [] } = {}) {
     md += `*None*\n\n`;
   } else {
     for (const f of failedOrNeeds) {
-      md += `- **${f.package}** (Outcome: ${f.outcome})\n  - Reason: ${f.reason}\n  - Time: ${f.timestamp}\n`;
+      const tirionStr = f.tirionUsed ? 'Yes' : 'No';
+      md += `- **${f.package}** (Outcome: ${f.outcome}, Tirion used: ${tirionStr})\n  - Reason: ${f.reason}\n  - Time: ${f.timestamp}\n`;
       if (f.note) {
         md += `  - Note: ${f.note}\n`;
       }
