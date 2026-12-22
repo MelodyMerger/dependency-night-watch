@@ -1,0 +1,71 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { readLedger } from './store.mjs';
+
+export function renderReport({ ledger, events = [] } = {}) {
+  const pkgs = ledger?.packages || [];
+  const updated = pkgs.filter(p => p.outcome === 'updated');
+  const failedOrNeeds = pkgs.filter(p => p.outcome === 'failed' || p.outcome === 'needs_human');
+
+  const crashesAndResumes = events.filter(e => 
+    e.kind === 'workflow.checkpointed' || 
+    (e.message && (e.message.includes('resume') || e.message.includes('crash') || e.message.includes('error')))
+  );
+
+  const times = pkgs.map(p => p.timestamp).filter(Boolean);
+  const startTime = times.length > 0 ? times[0] : new Date().toISOString();
+  const endTime = new Date().toISOString();
+
+  let md = `# Good morning - Dependency Night Watch Report\n\n`;
+  md += `Generated at: ${endTime}\n\n`;
+
+  md += `## Updated Packages (${updated.length})\n`;
+  if (updated.length === 0) {
+    md += `*None*\n\n`;
+  } else {
+    for (const u of updated) {
+      md += `- **${u.package}** -> v${u.version} (Commit: \`${u.commit || 'N/A'}\`)\n  - Reason: ${u.reason}\n  - Time: ${u.timestamp}\n`;
+    }
+    md += `\n`;
+  }
+
+  md += `## Failed or Needs You (${failedOrNeeds.length})\n`;
+  if (failedOrNeeds.length === 0) {
+    md += `*None*\n\n`;
+  } else {
+    for (const f of failedOrNeeds) {
+      md += `- **${f.package}** (Outcome: ${f.outcome})\n  - Reason: ${f.reason}\n  - Time: ${f.timestamp}\n`;
+    }
+    md += `\n`;
+  }
+
+  md += `## Crashes and Resumes\n`;
+  if (crashesAndResumes.length === 0) {
+    md += `*No crashes or resumptions recorded.*\n\n`;
+  } else {
+    for (const c of crashesAndResumes) {
+      md += `- [${c.timestamp || new Date().toISOString()}] ${c.kind || 'event'}: ${c.message || JSON.stringify(c)}\n`;
+    }
+    md += `\n`;
+  }
+
+  md += `## Times\n`;
+  md += `- Start: ${startTime}\n`;
+  md += `- End: ${endTime}\n`;
+
+  return md;
+}
+
+const DEFAULT_REPORT_PATH = 'runs/morning-report.md';
+
+export function writeReport(ledger = readLedger(), events = [], reportPath = DEFAULT_REPORT_PATH) {
+  const md = renderReport({ ledger, events });
+  const dir = path.dirname(reportPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(reportPath, md, 'utf8');
+  return reportPath;
+}
+
+export default { renderReport, writeReport };

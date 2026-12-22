@@ -1,0 +1,21 @@
+{
+  "name": "demo-target",
+  "version": "1.0.0",
+  "description": "Demo target app with pinned old dependencies",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/index.test.js"
+  },
+  "dependencies": {
+    "chalk": "4.0.0",
+    "commander": "6.0.0",
+    "dayjs": "1.8.0",
+    "lodash": "4.17.15",
+    "minimist": "1.2.0",
+    "ms": "2.0.0",
+    "nanoid": "3.1.20",
+    "semver": "7.3.2",
+    "uuid": "8.0.0",
+    "yargs-parser": "18.1.1"
+  }
+}

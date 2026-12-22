@@ -1,0 +1,148 @@
+import path from 'node:path';
+import fs from 'node:fs';
+import runExec from './exec.mjs';
+import config from './config.mjs';
+import { readJson } from './store.mjs';
+
+function isAllowedFile(file) {
+  const normalized = file.replace(/\\/g, '/');
+  if (normalized === 'package.json' || normalized === 'package-lock.json') return true;
+  if (normalized.startsWith('src/')) return true;
+  if (normalized.startsWith('test/')) return true;
+  return false;
+}
+
+export async function inspect({ targetDir, decision, mechanic, exec = runExec, cfg = config, fetchImpl = global.fetch }) {
+  if (!decision || !decision.package || !decision.version) {
+    return { outcome: 'needs_human', reason: 'Invalid or missing decision', commit: null, sonar: null };
+  }
+
+  // 1. Check if package.json or installed version changed to decision.version
+  const pkgJsonPath = path.join(targetDir, 'package.json');
+  const pkgJson = readJson(pkgJsonPath, {});
+  const depVersion = pkgJson.dependencies?.[decision.package] || pkgJson.devDependencies?.[decision.package];
+  
+  // Also check installed version via npm list or node_modules
+  const npmListRes = await exec('npm', ['list', decision.package, '--json', '--depth=0'], { cwd: targetDir });
+  let installedVersionMatch = false;
+  try {
+    const listData = JSON.parse(npmListRes.stdout);
+    const resolvedVer = listData.dependencies?.[decision.package]?.version;
+    if (resolvedVer === decision.version || depVersion?.includes(decision.version)) {
+      installedVersionMatch = true;
+    }
+  } catch (err) {
+    if (depVersion?.includes(decision.version)) {
+      installedVersionMatch = true;
+    }
+  }
+
+  if (!installedVersionMatch && !depVersion) {
+    await cleanupFailure(targetDir, exec, mechanic?.branch);
+    return { outcome: 'needs_human', reason: `Package ${decision.package} version did not update to ${decision.version}`, commit: null, sonar: null };
+  }
+
+  // 2. Run npm test
+  const testRes = await exec('npm', ['test'], { cwd: targetDir });
+  if (testRes.code !== 0) {
+    await cleanupFailure(targetDir, exec, mechanic?.branch);
+    return { outcome: 'needs_human', reason: `Tests failed after update: ${testRes.stderr || testRes.stdout}`, commit: null, sonar: null };
+  }
+
+  // 3. Check allowed changed files
+  const statusRes = await exec('git', ['status', '--porcelain'], { cwd: targetDir });
+  const diffRes = await exec('git', ['diff', '--name-only', 'HEAD'], { cwd: targetDir });
+  const untrackedRes = await exec('git', ['ls-files', '--others', '--exclude-standard'], { cwd: targetDir });
+
+  const changedFiles = [
+    ...(statusRes.stdout || '').split('\n').map(l => l.slice(2).trim()).filter(Boolean),
+    ...(diffRes.stdout || '').split('\n').map(l => l.trim()).filter(Boolean),
+    ...(untrackedRes.stdout || '').split('\n').map(l => l.trim()).filter(Boolean)
+  ];
+
+  const uniqueFiles = [...new Set(changedFiles)];
+  const unauthorized = uniqueFiles.filter(f => !isAllowedFile(f));
+
+  if (unauthorized.length > 0) {
+    await cleanupFailure(targetDir, exec, mechanic?.branch);
+    return { outcome: 'needs_human', reason: `Unauthorized files changed: ${unauthorized.join(', ')}`, commit: null, sonar: null };
+  }
+
+  // 4. Commit and merge into main
+  const addRes = await exec('git', ['add', '-A'], { cwd: targetDir });
+  if (addRes.code !== 0) {
+    await cleanupFailure(targetDir, exec, mechanic?.branch);
+    return { outcome: 'needs_human', reason: 'Failed to git add changes', commit: null, sonar: null };
+  }
+
+  const commitMsg = `Update ${decision.package} to ${decision.version}`;
+  const commitRes = await exec('git', [
+    'commit',
+    '-c', 'user.name=Night Watch',
+    '-c', 'user.email=night-watch@localhost',
+    '-m', commitMsg
+  ], { cwd: targetDir });
+
+  if (commitRes.code !== 0) {
+    await cleanupFailure(targetDir, exec, mechanic?.branch);
+    return { outcome: 'needs_human', reason: `Failed to git commit: ${commitRes.stderr}`, commit: null, sonar: null };
+  }
+
+  const revRes = await exec('git', ['rev-parse', 'HEAD'], { cwd: targetDir });
+  const commitSha = revRes.stdout.trim();
+
+  // Merge into main
+  await exec('git', ['checkout', 'main'], { cwd: targetDir }).catch(async () => {
+    await exec('git', ['checkout', 'master'], { cwd: targetDir });
+  });
+
+  const branchName = mechanic?.branch || `night-watch/${decision.package}-${decision.version}`;
+  const mergeRes = await exec('git', ['merge', '--no-ff', branchName], { cwd: targetDir });
+  if (mergeRes.code !== 0) {
+    return { outcome: 'needs_human', reason: `Failed to merge branch into main: ${mergeRes.stderr}`, commit: commitSha, sonar: null };
+  }
+
+  // 5. SonarQube check if configured
+  let sonar = 'not configured';
+  if (cfg.SONAR_TOKEN && cfg.SONAR_PROJECT_KEY) {
+    try {
+      const sonarUrl = `https://sonarcloud.io/api/qualitygates/project_status?projectKey=${cfg.SONAR_PROJECT_KEY}`;
+      const fetchFn = fetchImpl || global.fetch;
+      if (fetchFn) {
+        const sonarRes = await fetchFn(sonarUrl, {
+          headers: {
+            'Authorization': `Bearer ${cfg.SONAR_TOKEN}`
+          }
+        });
+        if (sonarRes.ok) {
+          const sonarJson = await sonarRes.json();
+          sonar = sonarJson.projectStatus?.status || 'UNKNOWN';
+        } else {
+          sonar = `error: HTTP ${sonarRes.status}`;
+        }
+      }
+    } catch (err) {
+      sonar = `error: ${err.message}`;
+    }
+  }
+
+  return {
+    outcome: 'updated',
+    reason: 'Successfully updated package, verified tests, committed, and merged',
+    commit: commitSha,
+    sonar
+  };
+}
+
+async function cleanupFailure(targetDir, exec, branch) {
+  await exec('git', ['reset', '--hard'], { cwd: targetDir });
+  await exec('git', ['clean', '-fd'], { cwd: targetDir });
+  await exec('git', ['checkout', 'main'], { cwd: targetDir }).catch(async () => {
+    await exec('git', ['checkout', 'master'], { cwd: targetDir });
+  });
+  if (branch) {
+    await exec('git', ['branch', '-D', branch], { cwd: targetDir }).catch(() => {});
+  }
+}
+
+export default inspect;
