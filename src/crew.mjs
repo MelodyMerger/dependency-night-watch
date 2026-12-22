@@ -180,12 +180,21 @@ export function createCrew({ config = globalConfig, model = createGeminiModel(gl
 
   const wf = crewWorkflow(resolvedModel);
 
+  function saveReporterNote(res) {
+    const reporterNote = res.nodes?.reporter?.content;
+    const decisionPkg = res.nodes?.mechanic?.content?.decision?.package;
+    if (decisionPkg && reporterNote) {
+      appendLedgerEntry({ package: decisionPkg, note: reporterNote });
+    }
+  }
+
   return {
     async run(input) {
       const res = await runner.run(wf, { input });
       if (res.status !== 'succeeded') {
         throw new Error(`Workflow run failed with status ${res.status}: ${res.error || JSON.stringify(res)}`);
       }
+      saveReporterNote(res);
       return res;
     },
     async resume(checkpoint, input) {
@@ -193,6 +202,7 @@ export function createCrew({ config = globalConfig, model = createGeminiModel(gl
       if (res.status !== 'succeeded') {
         throw new Error(`Workflow resume failed with status ${res.status}: ${res.error || JSON.stringify(res)}`);
       }
+      saveReporterNote(res);
       return res;
     }
   };

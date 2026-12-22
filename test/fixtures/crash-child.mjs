@@ -26,14 +26,14 @@ const model = liveOrScripted({
   scripted: {
     id: 'scripted-triage',
     turns: [
-      () => {
+      (request) => {
         turnCount++;
-        logCall({ agent: 'model', name: 'triage', turn: turnCount });
+        logCall({ agent: request?.agent?.id || 'triage', name: 'triage', turn: turnCount });
         return { content: JSON.stringify({ package: 'lodash', version: '4.17.21', risk: 'low', reason: 'update lodash' }) };
       },
-      () => {
+      (request) => {
         turnCount++;
-        logCall({ agent: 'model', name: 'reporter', turn: turnCount });
+        logCall({ agent: request?.agent?.id || 'reporter', name: 'reporter', turn: turnCount });
         return { content: 'Updated lodash successfully.' };
       }
     ]

@@ -13,12 +13,18 @@ export function renderReport({ ledger, events = [] } = {}) {
     e.kind === 'workflow.checkpointed' || 
     e.kind === 'workflow.resume' ||
     e.kind === 'cycle.error' ||
-    (e.message && (e.message.includes('resume') || e.message.includes('crash') || e.message.includes('error')))
+    e.kind === 'process.restart' ||
+    (e.message && (e.message.includes('resume') || e.message.includes('crash') || e.message.includes('error') || e.message.includes('restart')))
   );
 
   const nightState = readJson(NIGHT_STATE_PATH, {});
   const times = pkgs.map(p => p.timestamp).filter(Boolean);
-  const startTime = nightState.startTime ? new Date(nightState.startTime).toISOString() : (times.length > 0 ? times[0] : new Date().toISOString());
+  let startTime = new Date().toISOString();
+  if (nightState.startTime) {
+    startTime = new Date(nightState.startTime).toISOString();
+  } else if (times.length > 0) {
+    startTime = times[0];
+  }
   const endTime = new Date().toISOString();
 
   let md = `# Good morning - Dependency Night Watch Report\n\n`;
@@ -30,6 +36,9 @@ export function renderReport({ ledger, events = [] } = {}) {
   } else {
     for (const u of updated) {
       md += `- **${u.package}** -> v${u.version} (Commit: \`${u.commit || 'N/A'}\`)\n  - Reason: ${u.reason}\n  - Time: ${u.timestamp}\n`;
+      if (u.note) {
+        md += `  - Note: ${u.note}\n`;
+      }
     }
     md += `\n`;
   }
@@ -40,6 +49,9 @@ export function renderReport({ ledger, events = [] } = {}) {
   } else {
     for (const f of failedOrNeeds) {
       md += `- **${f.package}** (Outcome: ${f.outcome})\n  - Reason: ${f.reason}\n  - Time: ${f.timestamp}\n`;
+      if (f.note) {
+        md += `  - Note: ${f.note}\n`;
+      }
     }
     md += `\n`;
   }

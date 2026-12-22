@@ -76,7 +76,12 @@ export function pickFallback(packages) {
     version = best.latest;
   }
   const severity = (best.severity || '').toLowerCase();
-  const risk = severity === 'critical' || severity === 'high' ? 'high' : severity === 'moderate' ? 'medium' : 'low';
+  let risk = 'low';
+  if (severity === 'critical' || severity === 'high') {
+    risk = 'high';
+  } else if (severity === 'moderate') {
+    risk = 'medium';
+  }
 
   return {
     package: best.name,

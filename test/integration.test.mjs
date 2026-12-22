@@ -23,7 +23,15 @@ test('integration test: inspect commits, merges to main and leaves a clean tree 
     version: '1.0.0',
     dependencies: { lodash: '4.17.15' }
   }, null, 2));
-  fs.writeFileSync(path.join(targetDir, '.gitignore'), 'node_modules/\npackage-lock.json\n');
+  fs.writeFileSync(path.join(targetDir, '.gitignore'), 'node_modules/\n');
+  fs.writeFileSync(path.join(targetDir, 'package-lock.json'), JSON.stringify({
+    name: 'test-target',
+    lockfileVersion: 2,
+    packages: {
+      "": { name: "test-target", version: "1.0.0", dependencies: { lodash: "4.17.15" } },
+      "node_modules/lodash": { version: "4.17.15" }
+    }
+  }, null, 2));
   fs.mkdirSync(path.join(targetDir, 'src'), { recursive: true });
   fs.writeFileSync(path.join(targetDir, 'src/index.js'), 'module.exports = {};\n');
   fs.mkdirSync(path.join(targetDir, 'node_modules'), { recursive: true });
@@ -87,7 +95,15 @@ test('integration test: failed update leaves main unchanged and cleans up branch
     version: '1.0.0',
     dependencies: { lodash: '4.17.15' }
   }, null, 2));
-  fs.writeFileSync(path.join(targetDir, '.gitignore'), 'node_modules/\npackage-lock.json\n');
+  fs.writeFileSync(path.join(targetDir, '.gitignore'), 'node_modules/\n');
+  fs.writeFileSync(path.join(targetDir, 'package-lock.json'), JSON.stringify({
+    name: 'test-target',
+    lockfileVersion: 2,
+    packages: {
+      "": { name: "test-target", version: "1.0.0", dependencies: { lodash: "4.17.15" } },
+      "node_modules/lodash": { version: "4.17.15" }
+    }
+  }, null, 2));
 
   await runExec('git', ['add', '.'], { cwd: targetDir });
   await runExec('git', ['commit', '-m', 'Initial commit'], { cwd: targetDir });

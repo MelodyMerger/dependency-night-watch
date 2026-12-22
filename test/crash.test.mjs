@@ -90,8 +90,8 @@ test('crash during mechanic step and resume proves scout=1, triage=1, mechanic=2
     scripted: {
       id: 'scripted-model-resume',
       turns: [
-        () => {
-          fs.appendFileSync(callsJsonlPath, JSON.stringify({ agent: 'model', name: 'reporter' }) + '\n', 'utf8');
+        (request) => {
+          fs.appendFileSync(callsJsonlPath, JSON.stringify({ agent: request?.agent?.id || 'reporter', name: 'reporter' }) + '\n', 'utf8');
           return { content: 'Report on update.' };
         }
       ]
@@ -120,7 +120,7 @@ test('crash during mechanic step and resume proves scout=1, triage=1, mechanic=2
     for (const line of lines) {
       const entry = JSON.parse(line);
       if (entry.name === 'scout') finalScout++;
-      if (entry.name === 'triage') finalTriage++;
+      if (entry.agent === 'triage') finalTriage++;
       if (entry.name === 'mechanic') finalMechanic++;
     }
   }

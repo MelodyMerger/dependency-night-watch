@@ -24,4 +24,7 @@ test('runMechanic performs git workflow and runs tirion with timeout', async () 
   assert.strictEqual(result.tirionSummary, 'Tirion update successful');
   assert.ok(commands.some(c => c.cmd === 'git' && c.args.includes('reset')));
   assert.ok(commands.some(c => c.cmd === 'tirion' && c.options?.timeoutMs === 12 * 60 * 1000));
+  assert.ok(commands.some(c => c.cmd === 'tirion' && c.args.includes('--allow-network=registry.npmjs.org')));
+  assert.ok(commands.some(c => c.cmd === 'tirion' && c.args.includes('--access') && c.args.includes('auto')));
+  assert.ok(commands.some(c => c.cmd === 'tirion' && c.args.includes('--no-memory-auto-save')));
 });

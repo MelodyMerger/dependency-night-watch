@@ -44,7 +44,9 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
   const testRes = await exec('npm', ['test'], { cwd: targetDir });
   if (testRes.code !== 0) {
     await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: `Tests failed after update: ${testRes.stderr || testRes.stdout}`, commit: null, sonar: null };
+    const testOutput = testRes.stderr || testRes.stdout || '';
+    const truncatedTestErr = testOutput.length > 600 ? testOutput.slice(-600) : testOutput;
+    return { outcome: 'needs_human', reason: `Tests failed after update: ${truncatedTestErr}`, commit: null, sonar: null };
   }
 
   // 3. Check allowed changed files
@@ -92,11 +94,8 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
   // Merge into main
   const coMain = await exec('git', ['checkout', 'main'], { cwd: targetDir });
   if (coMain.code !== 0) {
-    const coMaster = await exec('git', ['checkout', 'master'], { cwd: targetDir });
-    if (coMaster.code !== 0) {
-      await cleanupFailure(targetDir, exec, mechanic?.branch);
-      return { outcome: 'needs_human', reason: `Failed to checkout main/master for merge: ${coMaster.stderr}`, commit: commitSha, sonar: null };
-    }
+    await cleanupFailure(targetDir, exec, mechanic?.branch);
+    return { outcome: 'needs_human', reason: `Failed to checkout main for merge: ${coMain.stderr}`, commit: commitSha, sonar: null };
   }
 
   const branchName = mechanic?.branch || `night-watch/${decision.package}-${decision.version}`;
@@ -145,14 +144,23 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
 }
 
 async function cleanupFailure(targetDir, exec, branch) {
-  await exec('git', ['reset', '--hard'], { cwd: targetDir });
-  await exec('git', ['clean', '-fd'], { cwd: targetDir });
+  const resetRes = await exec('git', ['reset', '--hard'], { cwd: targetDir });
+  if (resetRes.code !== 0) {
+    console.error(`Error: git reset failed: ${resetRes.stderr}`);
+  }
+  const cleanRes = await exec('git', ['clean', '-fd'], { cwd: targetDir });
+  if (cleanRes.code !== 0) {
+    console.error(`Error: git clean failed: ${cleanRes.stderr}`);
+  }
   const coMain = await exec('git', ['checkout', 'main'], { cwd: targetDir });
   if (coMain.code !== 0) {
-    await exec('git', ['checkout', 'master'], { cwd: targetDir });
+    console.error(`Error: git checkout main failed: ${coMain.stderr}`);
   }
   if (branch) {
-    await exec('git', ['branch', '-D', branch], { cwd: targetDir }).catch(() => {});
+    const branchRes = await exec('git', ['branch', '-D', branch], { cwd: targetDir });
+    if (branchRes.code !== 0) {
+      console.error(`Error: git branch -D failed: ${branchRes.stderr}`);
+    }
   }
   const hasLock = fs.existsSync(path.join(targetDir, 'package-lock.json'));
   const installArgs = hasLock ? ['ci'] : ['install'];

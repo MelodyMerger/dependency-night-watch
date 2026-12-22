@@ -16,7 +16,9 @@ export function parseOutdated(jsonStr) {
   if (data.error) {
     throw new Error(`npm outdated error: ${data.error.summary || JSON.stringify(data.error)}`);
   }
-  return Object.entries(data).map(([name, info]) => ({
+  return Object.entries(data)
+    .filter(([name, info]) => info.latest && info.current && info.latest !== info.current)
+    .map(([name, info]) => ({
     name,
     current: info.current || '',
     wanted: info.wanted || '',
@@ -55,7 +57,13 @@ export function parseAudit(jsonStr) {
 
 export async function scout({ targetDir, finished = [], exec = runExec }) {
   const outdatedRes = await exec('npm', ['outdated', '--json'], { cwd: targetDir });
+  if (outdatedRes.code === 1 && (!outdatedRes.stdout || outdatedRes.stdout.trim() === '')) {
+    throw new Error(outdatedRes.stderr || 'npm outdated failed');
+  }
   const auditRes = await exec('npm', ['audit', '--json'], { cwd: targetDir });
+  if (auditRes.code === 1 && (!auditRes.stdout || auditRes.stdout.trim() === '')) {
+    throw new Error(auditRes.stderr || 'npm audit failed');
+  }
 
   const packages = parseOutdated(outdatedRes.stdout || outdatedRes.stderr || '{}');
   const auditMap = parseAudit(auditRes.stdout || auditRes.stderr || '{}');

@@ -12,16 +12,19 @@ export async function runMechanic({ targetDir, decision, exec = runExec, cfg = c
   const branch = `night-watch/${sanitizedPkg}-${decision.version}`;
 
   // 1. Reset and cleanup target repo state idempotently
-  await exec('git', ['reset', '--hard'], { cwd: targetDir });
-  await exec('git', ['clean', '-fd'], { cwd: targetDir });
+  const resetRes = await exec('git', ['reset', '--hard'], { cwd: targetDir });
+  if (resetRes.code !== 0) {
+    return { ok: false, branch: null, error: `Failed to git reset: ${resetRes.stderr}` };
+  }
+  const cleanRes = await exec('git', ['clean', '-fd'], { cwd: targetDir });
+  if (cleanRes.code !== 0) {
+    return { ok: false, branch: null, error: `Failed to git clean: ${cleanRes.stderr}` };
+  }
 
   // Ensure main exists and checkout main
   const coMain = await exec('git', ['checkout', 'main'], { cwd: targetDir });
   if (coMain.code !== 0) {
-    const coMaster = await exec('git', ['checkout', 'master'], { cwd: targetDir });
-    if (coMaster.code !== 0) {
-      return { ok: false, branch: null, error: `Failed to checkout main/master: ${coMaster.stderr}` };
-    }
+    return { ok: false, branch: null, error: `Failed to checkout main: ${coMain.stderr}` };
   }
 
   const hasLock = fs.existsSync(path.join(targetDir, 'package-lock.json'));
@@ -51,6 +54,10 @@ export async function runMechanic({ targetDir, decision, exec = runExec, cfg = c
     tirionModel,
     '--mode',
     'build',
+    '--allow-network=registry.npmjs.org',
+    '--access',
+    'auto',
+    '--no-memory-auto-save',
     '--prompt',
     prompt
   ];
@@ -68,10 +75,12 @@ export async function runMechanic({ targetDir, decision, exec = runExec, cfg = c
   }
 
   if (tirionRes.code !== 0) {
+    const stderr = tirionRes.stderr || `Tirion exited with code ${tirionRes.code}`;
+    const truncatedErr = stderr.length > 600 ? stderr.slice(-600) : stderr;
     return {
       ok: false,
       branch,
-      error: tirionRes.stderr || `Tirion exited with code ${tirionRes.code}`,
+      error: truncatedErr,
       tirionSummary: tirionRes.stdout
     };
   }

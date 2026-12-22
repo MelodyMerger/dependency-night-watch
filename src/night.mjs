@@ -5,6 +5,8 @@ import { log, logProcessStart } from './logger.mjs';
 import { readJson, writeJson, getFinishedPackages } from './store.mjs';
 import { createCrew } from './crew.mjs';
 import { writeReport } from './report.mjs';
+import scout from './scout.mjs';
+import runExec from './exec.mjs';
 
 const NIGHT_STATE_PATH = 'state/night.json';
 const CHECKPOINT_PATH = 'state/checkpoint.json';
@@ -16,98 +18,115 @@ function recordEvent(event) {
   writeJson(EVENTS_PATH, events);
 }
 
-async function main() {
-  logProcessStart();
-  recordEvent({ kind: 'process.start', message: `Process started with PID ${process.pid}` });
-
-  // 1. Track night start time in state/night.json so restart does not reset NIGHT_HOURS
+function initNightState() {
   let nightState = readJson(NIGHT_STATE_PATH);
   const now = Date.now();
   if (!nightState || !nightState.startTime) {
     nightState = { startTime: now };
     writeJson(NIGHT_STATE_PATH, nightState);
   }
-  const startTime = nightState.startTime;
-  const nightHoursMs = config.NIGHT_HOURS * 3600 * 1000;
+  return nightState.startTime;
+}
 
+function checkAndLogResume() {
+  if (!fs.existsSync(CHECKPOINT_PATH)) return null;
+  const cpData = readJson(CHECKPOINT_PATH);
+  if (!cpData || !cpData.checkpoint) return null;
+  const resumeCheckpoint = cpData.checkpoint;
+  const nextNodeIds = resumeCheckpoint.nextNodeIds || [];
+  const stepName = nextNodeIds[0] || 'scout';
+  const STEPS = ['scout', 'triage', 'mechanic', 'inspector', 'reporter'];
+  const stepIndex = STEPS.indexOf(stepName);
+  const position = stepIndex !== -1 ? stepIndex + 1 : 1;
+  const msg = `picked up again from step ${stepName} (${position} of 5)`;
+  log('system', msg);
+  recordEvent({ kind: 'workflow.resume', message: msg });
+  return resumeCheckpoint;
+}
+
+async function runWorkflowCycle(crew, resumeCheckpoint) {
+  const finished = getFinishedPackages();
+  const scoutPackages = await scout({ targetDir: config.TARGET_DIR, finished, exec: runExec });
+  if (scoutPackages.length === 0) {
+    log('system', 'nothing to update');
+    recordEvent({ kind: 'cycle.scout', message: 'nothing to update' });
+    writeReport();
+    return;
+  }
+
+  const input = { targetDir: config.TARGET_DIR, finished };
+  log('system', resumeCheckpoint ? 'Resuming workflow cycle from checkpoint' : 'Starting new workflow cycle');
+  if (resumeCheckpoint) {
+    await crew.resume(resumeCheckpoint, input);
+  } else {
+    await crew.run(input);
+  }
+
+  if (fs.existsSync(CHECKPOINT_PATH)) {
+    fs.unlinkSync(CHECKPOINT_PATH);
+  }
+
+  recordEvent({ kind: 'cycle.success', message: 'Cycle completed successfully' });
+  writeReport();
+  log('system', 'Cycle completed successfully and report updated.');
+}
+
+function handleCycleError(err, consecutiveFailures, isOnce) {
+  const newFailures = consecutiveFailures + 1;
+  const errMsg = `Cycle error (attempt ${newFailures}): ${err.message}`;
+  log('system', errMsg);
+  recordEvent({ kind: 'cycle.error', message: errMsg });
+
+  if (newFailures >= 3) {
+    log('system', `Cycle failed 3 consecutive times. Removing checkpoint.`);
+    if (fs.existsSync(CHECKPOINT_PATH)) {
+      fs.unlinkSync(CHECKPOINT_PATH);
+    }
+  }
+
+  writeReport();
+
+  if (isOnce) {
+    log('system', 'Exiting after single cycle (--once) with error.');
+    process.exit(1);
+  }
+
+  return newFailures >= 3 ? 0 : newFailures;
+}
+
+async function waitCycle() {
+  const waitMs = config.CYCLE_MINUTES * 60 * 1000;
+  log('system', `Waiting ${config.CYCLE_MINUTES} minutes before next cycle...`);
+  await new Promise(resolve => setTimeout(resolve, waitMs));
+}
+
+async function main() {
+  const events = readJson(EVENTS_PATH, []);
+  const hasStarted = events.some(e => e.kind === 'process.start' || e.kind === 'process.restart');
+  const eventKind = hasStarted ? 'process.restart' : 'process.start';
+  const startMsg = hasStarted ? `Process restarted with PID ${process.pid}` : `Process started with PID ${process.pid}`;
+  logProcessStart();
+  recordEvent({ kind: eventKind, message: startMsg });
+
+  const startTime = initNightState();
+  const nightHoursMs = config.NIGHT_HOURS * 3600 * 1000;
   const isOnce = process.argv.includes('--once');
   const crew = createCrew({ config });
-
   let consecutiveFailures = 0;
 
   while (true) {
-    // Check if NIGHT_HOURS elapsed
     if (Date.now() - startTime >= nightHoursMs) {
       log('system', `NIGHT_HOURS (${config.NIGHT_HOURS}h) elapsed. Exiting cleanly.`);
       break;
     }
 
-    // Check for existing checkpoint
-    let resumeCheckpoint = null;
-    if (fs.existsSync(CHECKPOINT_PATH)) {
-      const cpData = readJson(CHECKPOINT_PATH);
-      if (cpData && cpData.checkpoint) {
-        resumeCheckpoint = cpData.checkpoint;
-        const nextNodeIds = resumeCheckpoint.nextNodeIds || [];
-        const stepName = nextNodeIds[0] || 'scout';
-        const STEPS = ['scout', 'triage', 'mechanic', 'inspector', 'reporter'];
-        const stepIndex = STEPS.indexOf(stepName);
-        const position = stepIndex !== -1 ? stepIndex + 1 : 1;
-        const msg = `picked up again from step ${stepName} (${position} of 5)`;
-        log('system', msg);
-        recordEvent({ kind: 'workflow.resume', message: msg });
-      }
-    }
-
-    const finished = getFinishedPackages();
-    const input = { targetDir: config.TARGET_DIR, finished };
+    const resumeCheckpoint = checkAndLogResume();
 
     try {
-      log('system', resumeCheckpoint ? 'Resuming workflow cycle from checkpoint' : 'Starting new workflow cycle');
-      if (resumeCheckpoint) {
-        await crew.resume(resumeCheckpoint, input);
-      } else {
-        await crew.run(input);
-      }
-
-      // Success: remove checkpoint
-      if (fs.existsSync(CHECKPOINT_PATH)) {
-        fs.unlinkSync(CHECKPOINT_PATH);
-      }
+      await runWorkflowCycle(crew, resumeCheckpoint);
       consecutiveFailures = 0;
-
-      // Write morning report after every cycle
-      writeReport();
-      recordEvent({ kind: 'cycle.success', message: 'Cycle completed successfully' });
-      log('system', 'Cycle completed successfully and report updated.');
-
     } catch (err) {
-      consecutiveFailures++;
-      const errMsg = `Cycle error (attempt ${consecutiveFailures}): ${err.message}`;
-      log('system', errMsg);
-      recordEvent({ kind: 'cycle.error', message: errMsg });
-      
-      if (consecutiveFailures >= 3) {
-        log('system', `Cycle failed 3 consecutive times. Removing checkpoint.`);
-        if (fs.existsSync(CHECKPOINT_PATH)) {
-          fs.unlinkSync(CHECKPOINT_PATH);
-        }
-        consecutiveFailures = 0;
-      }
-
-      // Write report even after error/cycle completion attempt
-      writeReport();
-
-      if (isOnce) {
-        log('system', 'Exiting after single cycle (--once) with error.');
-        process.exit(1);
-      }
-
-      // Wait before next retry
-      const waitMs = config.CYCLE_MINUTES * 60 * 1000;
-      log('system', `Waiting ${config.CYCLE_MINUTES} minutes before next cycle...`);
-      await new Promise(resolve => setTimeout(resolve, waitMs));
-      continue;
+      consecutiveFailures = handleCycleError(err, consecutiveFailures, isOnce);
     }
 
     if (isOnce) {
@@ -115,10 +134,7 @@ async function main() {
       break;
     }
 
-    // Wait CYCLE_MINUTES between cycles
-    const waitMs = config.CYCLE_MINUTES * 60 * 1000;
-    log('system', `Waiting ${config.CYCLE_MINUTES} minutes before next cycle...`);
-    await new Promise(resolve => setTimeout(resolve, waitMs));
+    await waitCycle();
   }
 }
 
