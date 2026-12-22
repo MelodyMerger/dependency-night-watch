@@ -12,7 +12,7 @@ Dependency Night Watch runs an automated overnight loop that inspects outdated a
 | **Scout** | Runs `npm outdated --json` and `npm audit --json` | Tool step (`npm` execution) |
 | **Triage** | Selects best package/version to update based on risk & version bump type | LLM agent step (Gemini) |
 | **Mechanic** | Installs package via `npm install`, runs tests, and conditionally invokes Tirion for major bumps or test failures | Tool step (`npm`, Tirion CLI) |
-| **Inspector** | Independently verifies version change, test pass, and clean git state (with strict test/ and version change validation); merges to main | Tool step (`npm test`, git) |
+| **Inspector** | Independently verifies version change, test pass, and clean git state (comparing against `main`; changes touching `test/` are never merged automatically and result in `needs_human` with branch kept); merges to main | Tool step (`npm test`, git) |
 | **Reporter** | Summarizes the cycle into ledger and morning report (including Tirion usage status) | LLM agent step (Gemini) |
 
 ## How Omega and Tirion Are Used
@@ -29,7 +29,7 @@ Dependency Night Watch runs an automated overnight loop that inspects outdated a
    cp .env.example .env
    # Add your GEMINI_API_KEY to .env
    ```
-3. Set up demo target repository:
+3. Set up demo target repository (the demo target is a small app in `demo-target/` with old pinned packages, copied to `work/target` by `npm run setup-target`):
    ```bash
    npm run setup-target
    ```

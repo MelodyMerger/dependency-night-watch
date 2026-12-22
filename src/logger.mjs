@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { dataPath } from './store.mjs';
 
-const DEFAULT_LOG_PATH = 'runs/night-shift.log';
+const DEFAULT_LOG_PATH = dataPath('runs', 'night-shift.log');
 
 export function getLogPath() {
   return process.env.LOG_PATH || DEFAULT_LOG_PATH;

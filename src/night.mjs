@@ -2,15 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import config from './config.mjs';
 import { log, logProcessStart } from './logger.mjs';
-import { readJson, writeJson, getFinishedPackages } from './store.mjs';
+import { readJson, writeJson, getFinishedPackages, dataPath } from './store.mjs';
 import { createCrew } from './crew.mjs';
 import { writeReport } from './report.mjs';
 import scout from './scout.mjs';
 import runExec from './exec.mjs';
 
-const NIGHT_STATE_PATH = 'state/night.json';
-const CHECKPOINT_PATH = 'state/checkpoint.json';
-const EVENTS_PATH = 'state/events.json';
+const NIGHT_STATE_PATH = dataPath('state', 'night.json');
+const CHECKPOINT_PATH = dataPath('state', 'checkpoint.json');
+const EVENTS_PATH = dataPath('state', 'events.json');
 
 function recordEvent(event) {
   const events = readJson(EVENTS_PATH, []);

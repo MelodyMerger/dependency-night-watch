@@ -72,7 +72,7 @@ test('inspect verifies changes, tests, commit and merge', async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('inspect rejects changes to test/ without Tirion usage', async () => {
+test('inspect rejects changes to test/ and requires human review, keeping branch', async () => {
   const { tmpDir, targetDir } = await setupTestRepo('night-watch-insp-2-');
   const branch = 'night-watch/lodash-4.17.21';
   await runExec('git', ['checkout', '-b', branch], { cwd: targetDir });
@@ -101,12 +101,13 @@ test('inspect rejects changes to test/ without Tirion usage', async () => {
 
   const result = await inspect({ targetDir, decision, mechanic, exec: inspectorExec, cfg });
   assert.strictEqual(result.outcome, 'needs_human');
-  assert.ok(result.reason.includes('Changes to test/ require Tirion usage'));
+  assert.ok(result.reason.includes('the change edits tests, a person must check it'));
+  assert.strictEqual(result.branch, branch);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('inspect allows changes to test/ when Tirion was used', async () => {
+test('inspect never merges changes to test/ automatically even when Tirion was used', async () => {
   const { tmpDir, targetDir } = await setupTestRepo('night-watch-insp-3-');
   const branch = 'night-watch/lodash-4.17.21';
   await runExec('git', ['checkout', '-b', branch], { cwd: targetDir });
@@ -134,7 +135,9 @@ test('inspect allows changes to test/ when Tirion was used', async () => {
   const cfg = { SONAR_TOKEN: '', SONAR_PROJECT_KEY: '' };
 
   const result = await inspect({ targetDir, decision, mechanic, exec: inspectorExec, cfg });
-  assert.strictEqual(result.outcome, 'updated');
+  assert.strictEqual(result.outcome, 'needs_human');
+  assert.ok(result.reason.includes('the change edits tests, a person must check it'));
+  assert.strictEqual(result.branch, branch);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

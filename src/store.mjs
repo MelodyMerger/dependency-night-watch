@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+export function dataPath(...parts) {
+  const base = process.env.WATCH_DATA_DIR || '.';
+  return path.resolve(base, ...parts);
+}
+
 export function writeJson(filePath, data) {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
@@ -19,7 +24,7 @@ export function readJson(filePath, defaultValue = null) {
   return JSON.parse(content);
 }
 
-const DEFAULT_LEDGER_PATH = 'state/ledger.json';
+const DEFAULT_LEDGER_PATH = dataPath('state', 'ledger.json');
 
 export function readLedger(ledgerPath = DEFAULT_LEDGER_PATH) {
   const data = readJson(ledgerPath, { packages: [] });

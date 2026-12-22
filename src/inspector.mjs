@@ -2,7 +2,6 @@ import path from 'node:path';
 import fs from 'node:fs';
 import runExec from './exec.mjs';
 import config from './config.mjs';
-import { readJson } from './store.mjs';
 
 function isAllowedFile(file) {
   const normalized = file.replace(/\\/g, '/');
@@ -12,17 +11,129 @@ function isAllowedFile(file) {
   return false;
 }
 
-export async function inspect({ targetDir, decision, mechanic, exec = runExec, cfg = config, fetchImpl = global.fetch }) {
-  if (!decision || !decision.package || !decision.version) {
-    return { outcome: 'needs_human', reason: 'Invalid or missing decision', commit: null, sonar: null };
+export async function readSonarStatus(cfg, fetchImpl = global.fetch) {
+  if (!cfg.SONAR_TOKEN || !cfg.SONAR_PROJECT_KEY) {
+    return 'not configured';
   }
-
-  if (!mechanic || mechanic.ok === false) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: mechanic?.error || 'Mechanic failed', commit: null, sonar: null };
+  try {
+    const sonarUrl = `https://sonarcloud.io/api/qualitygates/project_status?projectKey=${cfg.SONAR_PROJECT_KEY}`;
+    const fetchFn = fetchImpl || global.fetch;
+    if (!fetchFn) return 'not configured';
+    const sonarRes = await fetchFn(sonarUrl, {
+      headers: { 'Authorization': `Bearer ${cfg.SONAR_TOKEN}` }
+    });
+    if (sonarRes.ok) {
+      const sonarJson = await sonarRes.json();
+      return sonarJson.projectStatus?.status || 'UNKNOWN';
+    }
+    return `error: HTTP ${sonarRes.status}`;
+  } catch (err) {
+    return `error: ${err.message}`;
   }
+}
 
-  // 1. Check if installed version via npm list equals decision.version exactly
+export async function mergeIntoMain(targetDir, branchName, exec) {
+  const coMain = await exec('git', ['checkout', 'main'], { cwd: targetDir });
+  if (coMain.code !== 0) {
+    return { ok: false, error: `Failed to checkout main for merge: ${coMain.stderr}` };
+  }
+  const mergeRes = await exec('git', [
+    '-c', 'user.name=Night Watch',
+    '-c', 'user.email=night-watch@localhost',
+    'merge',
+    '--no-ff',
+    branchName
+  ], { cwd: targetDir });
+  if (mergeRes.code !== 0) {
+    return { ok: false, error: `Failed to merge branch into main: ${mergeRes.stderr}` };
+  }
+  return { ok: true };
+}
+
+export function checkDependencies(pkgJson, mainPkg, decision) {
+  for (const type of ['dependencies', 'devDependencies']) {
+    const mainDeps = mainPkg[type] || {};
+    const currDeps = pkgJson[type] || {};
+
+    for (const [name, ver] of Object.entries(currDeps)) {
+      if (name === decision.package) continue;
+      const additionLabel = type === 'dependencies' ? 'dependency' : 'devDependency';
+      if (!mainDeps.hasOwnProperty(name)) return `Unauthorized ${additionLabel} added: ${name}`;
+      const versionLabel = type === 'dependencies' ? 'Dependency' : 'devDependency';
+      if (mainDeps[name] !== ver) return `${versionLabel} version changed for ${name}: ${ver} vs main ${mainDeps[name]}`;
+    }
+
+    for (const [name] of Object.entries(mainDeps)) {
+      if (name === decision.package) continue;
+      const removedLabel = type === 'dependencies' ? 'Dependency' : 'devDependency';
+      if (!currDeps.hasOwnProperty(name)) return `${removedLabel} removed: ${name}`;
+    }
+  }
+  return null;
+}
+
+export async function needsHuman(targetDir, exec, branch, reason, extra = {}) {
+  await cleanupFailure(targetDir, exec, branch);
+  return { outcome: 'needs_human', reason, commit: null, sonar: null, ...extra };
+}
+
+export async function commitChange(targetDir, exec, message) {
+  const addRes = await exec('git', ['add', '-A'], { cwd: targetDir });
+  if (addRes.code !== 0) return { ok: false, error: 'Failed to git add changes' };
+
+  const commitRes = await exec('git', [
+    '-c', 'user.name=Night Watch',
+    '-c', 'user.email=night-watch@localhost',
+    'commit',
+    '-m', message
+  ], { cwd: targetDir });
+
+  if (commitRes.code !== 0) return { ok: false, error: `Failed to git commit: ${commitRes.stderr}` };
+
+  const revRes = await exec('git', ['rev-parse', 'HEAD'], { cwd: targetDir });
+  return { ok: true, commitSha: revRes.stdout.trim() };
+}
+
+function updateMessage(decision) {
+  return `Update ${decision.package} to ${decision.version}`;
+}
+
+// Saves the change on its own branch, so a person can look at it, and leaves main as it was.
+async function keepForReview(targetDir, exec, decision, { reason, branch }) {
+  const statusRes = await exec('git', ['status', '--porcelain'], { cwd: targetDir });
+  if (statusRes.stdout.trim() !== '') {
+    const message = `Needs review: update ${decision.package} to ${decision.version}`;
+    const commitRes = await commitChange(targetDir, exec, message);
+    if (!commitRes.ok) {
+      return await needsHuman(targetDir, exec, null, `${reason} (not saved: ${commitRes.error})`, { branch });
+    }
+  }
+  const revRes = await exec('git', ['rev-parse', branch], { cwd: targetDir });
+  return await needsHuman(targetDir, exec, null, reason, { branch, commit: revRes.stdout.trim() });
+}
+
+export async function versionInMain(targetDir, decision, exec) {
+  try {
+    const showRes = await exec('git', ['show', 'main:package.json'], { cwd: targetDir });
+    if (showRes.code === 0) {
+      const mainPkg = JSON.parse(showRes.stdout);
+      const verInMain = mainPkg.dependencies?.[decision.package] || mainPkg.devDependencies?.[decision.package];
+      if (verInMain) {
+        const cleanVerInMain = verInMain.replace(/^[~^]/, '');
+        const cleanDecisionVer = decision.version.replace(/^[~^]/, '');
+        if (cleanVerInMain === cleanDecisionVer) {
+          return { matches: true, mainPkg };
+        }
+      }
+      return { matches: false, mainPkg };
+    }
+  } catch (err) {
+    console.error(`Error reading main:package.json: ${err.message}`);
+  }
+  return { matches: false, mainPkg: null };
+}
+
+export async function verifyChange(targetDir, decision, mechanic, exec) {
   const npmListRes = await exec('npm', ['list', decision.package, '--json', '--depth=0'], { cwd: targetDir });
   let installedVersionMatch = false;
   try {
@@ -32,30 +143,25 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
       installedVersionMatch = true;
     }
   } catch (err) {
+    console.error(`Error parsing npm list JSON: ${err.message}`);
     installedVersionMatch = false;
   }
 
   if (!installedVersionMatch) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: `Package ${decision.package} installed version did not update to ${decision.version} exactly`, commit: null, sonar: null };
+    return { ok: false, reason: `Package ${decision.package} installed version did not update to ${decision.version} exactly` };
   }
 
-  // 2. Run npm test
   const testRes = await exec('npm', ['test'], { cwd: targetDir });
   if (testRes.code !== 0) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
     const testOutput = [testRes.stdout, testRes.stderr].filter(Boolean).join('\n') || '';
     const truncatedTestErr = testOutput.length > 600 ? testOutput.slice(-600) : testOutput;
-    return { outcome: 'needs_human', reason: `Tests failed after update: ${truncatedTestErr}`, commit: null, sonar: null };
+    return { ok: false, reason: `Tests failed after update: ${truncatedTestErr}` };
   }
 
-  // 3. Check allowed changed files
-  const statusRes = await exec('git', ['status', '--porcelain'], { cwd: targetDir });
-  const diffRes = await exec('git', ['diff', '--name-only', 'HEAD'], { cwd: targetDir });
+  const diffRes = await exec('git', ['diff', '--name-only', 'main'], { cwd: targetDir });
   const untrackedRes = await exec('git', ['ls-files', '--others', '--exclude-standard'], { cwd: targetDir });
 
   const changedFiles = [
-    ...(statusRes.stdout || '').split('\n').map(l => l.slice(2).trim()).filter(Boolean),
     ...(diffRes.stdout || '').split('\n').map(l => l.trim()).filter(Boolean),
     ...(untrackedRes.stdout || '').split('\n').map(l => l.trim()).filter(Boolean)
   ];
@@ -64,63 +170,57 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
   const unauthorized = uniqueFiles.filter(f => !isAllowedFile(f));
 
   if (unauthorized.length > 0) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: `Unauthorized files changed: ${unauthorized.join(', ')}`, commit: null, sonar: null };
+    return { ok: false, reason: `Unauthorized files changed: ${unauthorized.join(', ')}`, keepBranch: false };
   }
 
-  // Check if changes touch test/ without Tirion having been used
-  const touchesTest = uniqueFiles.some(f => f.replace(/\\/g, '/').startsWith('test/'));
-  if (touchesTest && !mechanic?.tirionUsed) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: 'Changes to test/ require Tirion usage', commit: null, sonar: null };
+  const testFiles = uniqueFiles.filter(f => f.replace(/\\/g, '/').startsWith('test/'));
+  if (testFiles.length > 0) {
+    const branchName = mechanic?.branch || `night-watch/${decision.package}-${decision.version}`;
+    return {
+      ok: false,
+      reason: `the change edits tests, a person must check it: ${testFiles.join(', ')}`,
+      keepBranch: true,
+      branch: branchName
+    };
   }
 
-  // 4. Before committing, check if main already contains finished update (Point 2) or tree is clean and branch is ahead (Point 3)
-  let mainVersionMatches = false;
-  let mainPkg = null;
-  try {
-    const showRes = await exec('git', ['show', 'main:package.json'], { cwd: targetDir });
-    if (showRes.code === 0) {
-      mainPkg = JSON.parse(showRes.stdout);
-      const verInMain = mainPkg.dependencies?.[decision.package] || mainPkg.devDependencies?.[decision.package];
-      if (verInMain) {
-        const cleanVerInMain = verInMain.replace(/^[~^]/, '');
-        const cleanDecisionVer = decision.version.replace(/^[~^]/, '');
-        if (cleanVerInMain === cleanDecisionVer) {
-          mainVersionMatches = true;
-        }
-      }
+  return { ok: true };
+}
+
+export async function inspect({ targetDir, decision, mechanic, exec = runExec, cfg = config, fetchImpl = global.fetch }) {
+  if (!decision || !decision.package || !decision.version) {
+    return { outcome: 'needs_human', reason: 'Invalid or missing decision', commit: null, sonar: null };
+  }
+
+  if (!mechanic || mechanic.ok === false) {
+    return await needsHuman(targetDir, exec, mechanic?.branch, mechanic?.error || 'Mechanic failed');
+  }
+
+  const verifyRes = await verifyChange(targetDir, decision, mechanic, exec);
+  if (!verifyRes.ok) {
+    if (verifyRes.keepBranch) {
+      return await keepForReview(targetDir, exec, decision, verifyRes);
     }
-  } catch (err) {
-    // ignore
+    return await needsHuman(targetDir, exec, mechanic?.branch, verifyRes.reason);
   }
 
-  if (mainVersionMatches) {
+  const mainMatchesResult = await versionInMain(targetDir, decision, exec);
+  if (mainMatchesResult.matches) {
     await exec('git', ['checkout', 'main'], { cwd: targetDir });
-    const revRes = await exec('git', ['rev-parse', 'main'], { cwd: targetDir });
-    const commitSha = revRes.stdout.trim();
-
-    let sonar = 'not configured';
-    if (cfg.SONAR_TOKEN && cfg.SONAR_PROJECT_KEY) {
-      try {
-        const sonarUrl = `https://sonarcloud.io/api/qualitygates/project_status?projectKey=${cfg.SONAR_PROJECT_KEY}`;
-        const fetchFn = fetchImpl || global.fetch;
-        if (fetchFn) {
-          const sonarRes = await fetchFn(sonarUrl, {
-            headers: { 'Authorization': `Bearer ${cfg.SONAR_TOKEN}` }
-          });
-          if (sonarRes.ok) {
-            const sonarJson = await sonarRes.json();
-            sonar = sonarJson.projectStatus?.status || 'UNKNOWN';
-          } else {
-            sonar = `error: HTTP ${sonarRes.status}`;
-          }
-        }
-      } catch (err) {
-        sonar = `error: ${err.message}`;
+    let commitSha = null;
+    try {
+      const logRes = await exec('git', ['log', '-n', '1', '--format=%H', '--grep', updateMessage(decision), '--fixed-strings'], { cwd: targetDir });
+      if (logRes.code === 0 && logRes.stdout.trim()) {
+        commitSha = logRes.stdout.trim();
       }
+    } catch (err) {
+      console.error(`Error finding update commit: ${err.message}`);
     }
-
+    if (!commitSha) {
+      const revRes = await exec('git', ['rev-parse', 'main'], { cwd: targetDir });
+      commitSha = revRes.stdout.trim();
+    }
+    const sonar = await readSonarStatus(cfg, fetchImpl);
     return {
       outcome: 'updated',
       reason: 'Successfully updated package (already merged)',
@@ -129,221 +229,91 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
     };
   }
 
-  // Check package version and dependencies in package.json matches decision.version and git show main:package.json
   const pkgJsonPath = path.join(targetDir, 'package.json');
   let pkgJson;
   try {
     const pkgContent = fs.readFileSync(pkgJsonPath, 'utf8');
     pkgJson = JSON.parse(pkgContent);
   } catch (err) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: `Failed to read or parse package.json: ${err.message}`, commit: null, sonar: null };
+    return await needsHuman(targetDir, exec, mechanic?.branch, `Failed to read or parse package.json: ${err.message}`);
   }
 
   const verInDeps = pkgJson.dependencies?.[decision.package] || pkgJson.devDependencies?.[decision.package];
   if (!verInDeps) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: `Package ${decision.package} not found in package.json dependencies`, commit: null, sonar: null };
+    return await needsHuman(targetDir, exec, mechanic?.branch, `Package ${decision.package} not found in package.json dependencies`);
   }
   const cleanVerInDeps = verInDeps.replace(/^[~^]/, '');
   const cleanDecisionVer = decision.version.replace(/^[~^]/, '');
   if (cleanVerInDeps !== cleanDecisionVer) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: `Package version in package.json (${verInDeps}) does not match decision version (${decision.version})`, commit: null, sonar: null };
+    return await needsHuman(targetDir, exec, mechanic?.branch, `Package version in package.json (${verInDeps}) does not match decision version (${decision.version})`);
   }
 
+  let mainPkg = mainMatchesResult.mainPkg;
   if (!mainPkg) {
     const showRes = await exec('git', ['show', 'main:package.json'], { cwd: targetDir });
     if (showRes.code !== 0) {
-      await cleanupFailure(targetDir, exec, mechanic?.branch);
-      return { outcome: 'needs_human', reason: `Failed to read main:package.json: ${showRes.stderr}`, commit: null, sonar: null };
+      return await needsHuman(targetDir, exec, mechanic?.branch, `Failed to read main:package.json: ${showRes.stderr}`);
     }
     try {
       mainPkg = JSON.parse(showRes.stdout);
     } catch (err) {
-      await cleanupFailure(targetDir, exec, mechanic?.branch);
-      return { outcome: 'needs_human', reason: `Failed to parse main:package.json: ${err.message}`, commit: null, sonar: null };
+      return await needsHuman(targetDir, exec, mechanic?.branch, `Failed to parse main:package.json: ${err.message}`);
     }
   }
 
-  const mainDeps = mainPkg.dependencies || {};
-  const mainDevDeps = mainPkg.devDependencies || {};
-  const currDeps = pkgJson.dependencies || {};
-  const currDevDeps = pkgJson.devDependencies || {};
-
-  for (const [name, ver] of Object.entries(currDeps)) {
-    if (name === decision.package) continue;
-    if (!mainDeps.hasOwnProperty(name)) {
-      await cleanupFailure(targetDir, exec, mechanic?.branch);
-      return { outcome: 'needs_human', reason: `Unauthorized dependency added: ${name}`, commit: null, sonar: null };
-    }
-    if (mainDeps[name] !== ver) {
-      await cleanupFailure(targetDir, exec, mechanic?.branch);
-      return { outcome: 'needs_human', reason: `Dependency version changed for ${name}: ${ver} vs main ${mainDeps[name]}`, commit: null, sonar: null };
-    }
-  }
-
-  for (const [name, ver] of Object.entries(mainDeps)) {
-    if (name === decision.package) continue;
-    if (!currDeps.hasOwnProperty(name)) {
-      await cleanupFailure(targetDir, exec, mechanic?.branch);
-      return { outcome: 'needs_human', reason: `Dependency removed: ${name}`, commit: null, sonar: null };
-    }
-  }
-
-  for (const [name, ver] of Object.entries(currDevDeps)) {
-    if (name === decision.package) continue;
-    if (!mainDevDeps.hasOwnProperty(name)) {
-      await cleanupFailure(targetDir, exec, mechanic?.branch);
-      return { outcome: 'needs_human', reason: `Unauthorized devDependency added: ${name}`, commit: null, sonar: null };
-    }
-    if (mainDevDeps[name] !== ver) {
-      await cleanupFailure(targetDir, exec, mechanic?.branch);
-      return { outcome: 'needs_human', reason: `devDependency version changed for ${name}: ${ver} vs main ${mainDevDeps[name]}`, commit: null, sonar: null };
-    }
-  }
-
-  for (const [name, ver] of Object.entries(mainDevDeps)) {
-    if (name === decision.package) continue;
-    if (!currDevDeps.hasOwnProperty(name)) {
-      await cleanupFailure(targetDir, exec, mechanic?.branch);
-      return { outcome: 'needs_human', reason: `devDependency removed: ${name}`, commit: null, sonar: null };
-    }
+  const depError = checkDependencies(pkgJson, mainPkg, decision);
+  if (depError) {
+    return await needsHuman(targetDir, exec, mechanic?.branch, depError);
   }
 
   const treeStatusRes = await exec('git', ['status', '--porcelain'], { cwd: targetDir });
   const isTreeClean = (treeStatusRes.stdout || '').trim() === '';
-  if (isTreeClean) {
-    const headRevRes = await exec('git', ['rev-parse', 'HEAD'], { cwd: targetDir });
-    const mainRevRes = await exec('git', ['rev-parse', 'main'], { cwd: targetDir });
-    const headSha = headRevRes.stdout.trim();
-    const mainSha = mainRevRes.stdout.trim();
-
-    if (headSha !== mainSha) {
-      const commitSha = headSha;
-
-      const coMain = await exec('git', ['checkout', 'main'], { cwd: targetDir });
-      if (coMain.code !== 0) {
-        await cleanupFailure(targetDir, exec, mechanic?.branch);
-        return { outcome: 'needs_human', reason: `Failed to checkout main for merge: ${coMain.stderr}`, commit: commitSha, sonar: null };
-      }
-
-      const branchName = mechanic?.branch || `night-watch/${decision.package}-${decision.version}`;
-      const mergeRes = await exec('git', [
-        '-c', 'user.name=Night Watch',
-        '-c', 'user.email=night-watch@localhost',
-        'merge',
-        '--no-ff',
-        branchName
-      ], { cwd: targetDir });
-      if (mergeRes.code !== 0) {
-        await cleanupFailure(targetDir, exec, branchName);
-        return { outcome: 'needs_human', reason: `Failed to merge branch into main: ${mergeRes.stderr}`, commit: commitSha, sonar: null };
-      }
-
-      let sonar = 'not configured';
-      if (cfg.SONAR_TOKEN && cfg.SONAR_PROJECT_KEY) {
-        try {
-          const sonarUrl = `https://sonarcloud.io/api/qualitygates/project_status?projectKey=${cfg.SONAR_PROJECT_KEY}`;
-          const fetchFn = fetchImpl || global.fetch;
-          if (fetchFn) {
-            const sonarRes = await fetchFn(sonarUrl, {
-              headers: { 'Authorization': `Bearer ${cfg.SONAR_TOKEN}` }
-            });
-            if (sonarRes.ok) {
-              const sonarJson = await sonarRes.json();
-              sonar = sonarJson.projectStatus?.status || 'UNKNOWN';
-            } else {
-              sonar = `error: HTTP ${sonarRes.status}`;
-            }
-          }
-        } catch (err) {
-          sonar = `error: ${err.message}`;
-        }
-      }
-
-      return {
-        outcome: 'updated',
-        reason: 'Successfully updated package, committed, and merged (resumed)',
-        commit: commitSha,
-        sonar
-      };
-    }
-  }
-
-  // 4. Commit and merge into main
-  const addRes = await exec('git', ['add', '-A'], { cwd: targetDir });
-  if (addRes.code !== 0) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: 'Failed to git add changes', commit: null, sonar: null };
-  }
-
-  const commitMsg = `Update ${decision.package} to ${decision.version}`;
-  const commitRes = await exec('git', [
-    '-c', 'user.name=Night Watch',
-    '-c', 'user.email=night-watch@localhost',
-    'commit',
-    '-m', commitMsg
-  ], { cwd: targetDir });
-
-  if (commitRes.code !== 0) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: `Failed to git commit: ${commitRes.stderr}`, commit: null, sonar: null };
-  }
-
-  const revRes = await exec('git', ['rev-parse', 'HEAD'], { cwd: targetDir });
-  const commitSha = revRes.stdout.trim();
-
-  // Merge into main
-  const coMain = await exec('git', ['checkout', 'main'], { cwd: targetDir });
-  if (coMain.code !== 0) {
-    await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: `Failed to checkout main for merge: ${coMain.stderr}`, commit: commitSha, sonar: null };
-  }
-
   const branchName = mechanic?.branch || `night-watch/${decision.package}-${decision.version}`;
-  const mergeRes = await exec('git', [
-    '-c', 'user.name=Night Watch',
-    '-c', 'user.email=night-watch@localhost',
-    'merge',
-    '--no-ff',
-    branchName
-  ], { cwd: targetDir });
-  if (mergeRes.code !== 0) {
-    await cleanupFailure(targetDir, exec, branchName);
-    return { outcome: 'needs_human', reason: `Failed to merge branch into main: ${mergeRes.stderr}`, commit: commitSha, sonar: null };
-  }
 
-  // 5. SonarQube check if configured
-  let sonar = 'not configured';
-  if (cfg.SONAR_TOKEN && cfg.SONAR_PROJECT_KEY) {
-    try {
-      const sonarUrl = `https://sonarcloud.io/api/qualitygates/project_status?projectKey=${cfg.SONAR_PROJECT_KEY}`;
-      const fetchFn = fetchImpl || global.fetch;
-      if (fetchFn) {
-        const sonarRes = await fetchFn(sonarUrl, {
-          headers: {
-            'Authorization': `Bearer ${cfg.SONAR_TOKEN}`
-          }
-        });
-        if (sonarRes.ok) {
-          const sonarJson = await sonarRes.json();
-          sonar = sonarJson.projectStatus?.status || 'UNKNOWN';
-        } else {
-          sonar = `error: HTTP ${sonarRes.status}`;
-        }
-      }
-    } catch (err) {
-      sonar = `error: ${err.message}`;
+  if (!isTreeClean) {
+    const commitRes = await commitChange(targetDir, exec, updateMessage(decision));
+    if (!commitRes.ok) {
+      return await needsHuman(targetDir, exec, mechanic?.branch, commitRes.error);
     }
+    
+    // Branch was just committed on, now merge
+    const mergeResult = await mergeIntoMain(targetDir, branchName, exec);
+    if (!mergeResult.ok) {
+      return await needsHuman(targetDir, exec, branchName, mergeResult.error);
+    }
+    
+    const sonar = await readSonarStatus(cfg, fetchImpl);
+    return {
+      outcome: 'updated',
+      reason: 'Successfully updated package, verified, committed, and merged',
+      commit: commitRes.commitSha,
+      sonar
+    };
   }
 
-  return {
-    outcome: 'updated',
-    reason: 'Successfully updated package, verified tests, committed, and merged',
-    commit: commitSha,
-    sonar
-  };
+  // If tree is clean, it might already be committed.
+  // Check if head is ahead of main
+  const headRevRes = await exec('git', ['rev-parse', 'HEAD'], { cwd: targetDir });
+  const mainRevRes = await exec('git', ['rev-parse', 'main'], { cwd: targetDir });
+  const headSha = headRevRes.stdout.trim();
+  const mainSha = mainRevRes.stdout.trim();
+
+  if (headSha !== mainSha) {
+    // Already committed on a branch
+    const mergeResult = await mergeIntoMain(targetDir, branchName, exec);
+    if (!mergeResult.ok) {
+      return await needsHuman(targetDir, exec, branchName, mergeResult.error);
+    }
+    const sonar = await readSonarStatus(cfg, fetchImpl);
+    return {
+      outcome: 'updated',
+      reason: 'Successfully updated package, verified, already committed, and merged',
+      commit: headSha,
+      sonar
+    };
+  }
+  
+  return await needsHuman(targetDir, exec, mechanic?.branch, 'Tree is clean but not committed or ahead of main');
 }
 
 async function cleanupFailure(targetDir, exec, branch) {

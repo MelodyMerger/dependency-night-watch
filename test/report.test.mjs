@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import { renderReport, writeReport } from '../src/report.mjs';
+import { dataPath } from '../src/store.mjs';
 
 test('renderReport renders markdown sections correctly', () => {
   const ledger = {
@@ -24,21 +27,21 @@ test('renderReport renders markdown sections correctly', () => {
 });
 
 test('writeReport writes file to disk', () => {
-  const testReportPath = 'runs/test-morning-report.md';
-  if (fs.existsSync(testReportPath)) {
-    fs.unlinkSync(testReportPath);
-  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'night-watch-report-'));
+  const origWatchDataDir = process.env.WATCH_DATA_DIR;
+  process.env.WATCH_DATA_DIR = tmpDir;
+  try {
+    const testReportPath = dataPath('runs', 'test-morning-report.md');
+    const ledger = { packages: [] };
+    const writtenPath = writeReport(ledger, [], testReportPath);
 
-  const ledger = { packages: [] };
-  const writtenPath = writeReport(ledger, [], testReportPath);
+    assert.strictEqual(writtenPath, testReportPath);
+    assert.ok(fs.existsSync(testReportPath), 'Report file should exist');
 
-  assert.strictEqual(writtenPath, testReportPath);
-  assert.ok(fs.existsSync(testReportPath), 'Report file should exist');
-
-  const content = fs.readFileSync(testReportPath, 'utf8');
-  assert.ok(content.includes('Good morning'));
-
-  if (fs.existsSync(testReportPath)) {
-    fs.unlinkSync(testReportPath);
+    const content = fs.readFileSync(testReportPath, 'utf8');
+    assert.ok(content.includes('Good morning'));
+  } finally {
+    process.env.WATCH_DATA_DIR = origWatchDataDir;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

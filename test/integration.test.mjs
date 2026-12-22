@@ -190,3 +190,90 @@ test('integration test: inspect handles crash after commit before merge (clean t
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('integration test: change in src and test ends as needs_human with main unchanged and branch kept', async () => {
+  const { tmpDir, targetDir } = await setupTestRepo('night-watch-int-srctest-');
+  const branch = 'night-watch/lodash-srctest-4.17.21';
+  await runExec('git', ['checkout', '-b', branch], { cwd: targetDir });
+
+  fs.writeFileSync(path.join(targetDir, 'package.json'), JSON.stringify({
+    name: 'test-target',
+    version: '1.0.0',
+    dependencies: { lodash: '4.17.21' }
+  }, null, 2));
+  fs.writeFileSync(path.join(targetDir, 'src/index.js'), 'module.exports = { updated: true };\n');
+  fs.mkdirSync(path.join(targetDir, 'test'), { recursive: true });
+  fs.writeFileSync(path.join(targetDir, 'test/index.test.js'), '// test change\n');
+
+  const integrationExec = async (cmd, args, options) => {
+    if (cmd === 'npm' && args.includes('list')) {
+      return { code: 0, stdout: JSON.stringify({ dependencies: { lodash: { version: '4.17.21' } } }), stderr: '' };
+    }
+    if (cmd === 'npm' && args.includes('test') || cmd === 'npm' && args.includes('ci')) {
+      return { code: 0, stdout: 'tests passed', stderr: '' };
+    }
+    return runExec(cmd, args, options);
+  };
+
+  const decision = { package: 'lodash', version: '4.17.21' };
+  const mechanicResult = { ok: true, branch, tirionUsed: true };
+  const cfg = { SONAR_TOKEN: '', SONAR_PROJECT_KEY: '' };
+
+  const result = await inspect({ targetDir, decision, mechanic: mechanicResult, exec: integrationExec, cfg });
+
+  assert.strictEqual(result.outcome, 'needs_human');
+  assert.ok(result.reason.includes('the change edits tests, a person must check it'));
+  assert.strictEqual(result.branch, branch);
+
+  const branchListRes = await runExec('git', ['branch', '--list', branch], { cwd: targetDir });
+  assert.ok(branchListRes.stdout.includes(branch), 'Branch should be kept');
+
+  const savedRes = await runExec('git', ['show', `${branch}:src/index.js`], { cwd: targetDir });
+  assert.ok(savedRes.stdout.includes('updated: true'), 'The change should be saved on the branch');
+  const aheadRes = await runExec('git', ['rev-list', '--count', `main..${branch}`], { cwd: targetDir });
+  assert.strictEqual(aheadRes.stdout.trim(), '1');
+  const mainPkgRes = await runExec('git', ['show', 'main:package.json'], { cwd: targetDir });
+  assert.ok(mainPkgRes.stdout.includes('4.17.15'), 'main should keep the old version');
+
+  const branchRes = await runExec('git', ['branch', '--show-current'], { cwd: targetDir });
+  assert.strictEqual(branchRes.stdout.trim(), 'main');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('integration test: change only in src with green tests is merged', async () => {
+  const { tmpDir, targetDir } = await setupTestRepo('night-watch-int-src-');
+  const branch = 'night-watch/lodash-src-4.17.21';
+  await runExec('git', ['checkout', '-b', branch], { cwd: targetDir });
+
+  fs.writeFileSync(path.join(targetDir, 'package.json'), JSON.stringify({
+    name: 'test-target',
+    version: '1.0.0',
+    dependencies: { lodash: '4.17.21' }
+  }, null, 2));
+  fs.writeFileSync(path.join(targetDir, 'src/index.js'), 'module.exports = { updated: true };\n');
+
+  const integrationExec = async (cmd, args, options) => {
+    if (cmd === 'npm' && args.includes('list')) {
+      return { code: 0, stdout: JSON.stringify({ dependencies: { lodash: { version: '4.17.21' } } }), stderr: '' };
+    }
+    if (cmd === 'npm' && args.includes('test') || cmd === 'npm' && args.includes('ci')) {
+      return { code: 0, stdout: 'tests passed', stderr: '' };
+    }
+    return runExec(cmd, args, options);
+  };
+
+  const decision = { package: 'lodash', version: '4.17.21' };
+  const mechanicResult = { ok: true, branch, tirionUsed: false };
+  const cfg = { SONAR_TOKEN: '', SONAR_PROJECT_KEY: '' };
+
+  const result = await inspect({ targetDir, decision, mechanic: mechanicResult, exec: integrationExec, cfg });
+
+  assert.strictEqual(result.outcome, 'updated');
+  assert.ok(result.commit);
+
+  const branchRes = await runExec('git', ['branch', '--show-current'], { cwd: targetDir });
+  assert.strictEqual(branchRes.stdout.trim(), 'main');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

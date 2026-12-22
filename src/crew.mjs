@@ -18,79 +18,10 @@ import scout from './scout.mjs';
 import { TRIAGE_INSTRUCTIONS, resolveDecision } from './triage.mjs';
 import runMechanic from './mechanic.mjs';
 import inspect from './inspector.mjs';
-import { appendLedgerEntry } from './store.mjs';
+import { appendLedgerEntry, writeJson, dataPath } from './store.mjs';
 import { log as defaultLog } from './logger.mjs';
-import { writeJson } from './store.mjs';
 
-export function createRetryingFetch(baseFetch = globalThis.fetch, sleep = (ms) => new Promise(r => setTimeout(r, ms)), logFn = defaultLog) {
-  return async (url, options = {}) => {
-    const defaultDelays = [20, 40, 60, 90, 90];
-    for (let attempt = 1; attempt <= 5; attempt++) {
-      let response;
-      try {
-        response = await baseFetch(url, options);
-      } catch (err) {
-        if (attempt === 5) throw err;
-        throw err;
-      }
-
-      if ([429, 500, 502, 503].includes(response.status)) {
-        if (attempt === 5) {
-          return response;
-        }
-        const cloned = response.clone();
-        let bodyText = '';
-        try {
-          bodyText = await cloned.text();
-        } catch {}
-
-        let delaySec = null;
-        const retryAfter = response.headers.get('Retry-After');
-        if (retryAfter) {
-          const parsed = Number(retryAfter);
-          if (!isNaN(parsed)) {
-            delaySec = parsed;
-          } else {
-            const dateVal = Date.parse(retryAfter);
-            if (!isNaN(dateVal)) {
-              delaySec = Math.max(0, Math.round((dateVal - Date.now()) / 1000));
-            }
-          }
-        }
-
-        if (delaySec === null && bodyText) {
-          const jsonMatch = bodyText.match(/"retryDelay"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"/i) || bodyText.match(/"retryDelay"\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
-          if (jsonMatch) {
-            delaySec = Number(jsonMatch[1]);
-          } else {
-            const retryInMatch = bodyText.match(/retry\s+in\s+([0-9]+(?:\.[0-9]+)?)s/i) || bodyText.match(/retryDelay[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
-            if (retryInMatch) {
-              delaySec = Number(retryInMatch[1]);
-            }
-          }
-        }
-
-        let waitSec = 0;
-        if (delaySec !== null && !isNaN(delaySec)) {
-          waitSec = Math.round(delaySec + 2);
-        } else {
-          waitSec = defaultDelays[attempt - 1] || 90;
-        }
-
-        if (waitSec > 90) {
-          waitSec = 90;
-        }
-
-        const nextTry = attempt + 1;
-        logFn('system', `model busy, waiting ${waitSec}s (try ${nextTry} of 5)`);
-        await sleep(waitSec * 1000);
-        continue;
-      }
-
-      return response;
-    }
-  };
-}
+export { createRetryingFetch } from './retry.mjs';
 
 export function createGeminiModel(cfg = globalConfig) {
   return chatCompletionsModel({
@@ -163,7 +94,9 @@ function createInspectorTool({ exec, cfg, log }) {
         timestamp: new Date().toISOString(),
         commit: res.commit,
         sonar: res.sonar,
-        tirionUsed: Boolean(mechanicResult?.tirionUsed)
+        tirionUsed: Boolean(mechanicResult?.tirionUsed),
+        tirionChanged: mechanicResult?.tirionChanged,
+        branch: res.branch
       });
 
       return res;
@@ -230,7 +163,7 @@ export function checkpointSaver(onEventCustom) {
       onEventCustom(event);
     }
     if (event.kind === "workflow.checkpointed") {
-      writeJson('state/checkpoint.json', { workflowRunId: event.workflowRunId, checkpoint: event.checkpoint });
+      writeJson(dataPath('state', 'checkpoint.json'), { workflowRunId: event.workflowRunId, checkpoint: event.checkpoint });
     }
   };
 }

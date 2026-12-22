@@ -77,14 +77,19 @@ export async function runMechanic({ targetDir, decision, scoutContent = [], exec
       branch,
       error: null,
       tirionUsed: false,
-      tirionSummary: null
+      tirionSummary: null,
+      tirionChanged: []
     };
   }
 
   // Otherwise, hand over to Tirion
   const testOutput = [testRes.stdout, testRes.stderr].filter(Boolean).join('\n') || '';
   const last1500 = testOutput.length > 1500 ? testOutput.slice(-1500) : testOutput;
-  const prompt = `The package ${decision.package} was updated from ${current || 'unknown'} to ${decision.version} and is already installed. Do not install anything and do not change versions. Test output: ${last1500}. Check that the code in src and test still uses the package correctly, fix what broke, never weaken or delete a test, run npm test, do not commit.`;
+  const prompt = `The package ${decision.package} was updated from ${current} to ${decision.version} and is already installed. Do not install anything.
+
+If the tests are green and the code already uses the package correctly, change nothing. Change only code that ${decision.package} broke. Do not edit anything in test/. Do not touch version strings or other packages. Test output: ${last1500}
+
+Run npm test. Do not commit.`;
   
   const tirionBin = cfg.TIRION_BIN || 'tirion';
   const tirionModel = cfg.TIRION_MODEL || 'gemini-3.5-flash';
@@ -108,13 +113,24 @@ export async function runMechanic({ targetDir, decision, scoutContent = [], exec
   const timeoutMs = 12 * 60 * 1000; // 12 minutes
   const tirionRes = await exec(tirionBin, tirionArgs, { timeoutMs });
 
+  const diffRes = await exec('git', ['diff', '--name-only'], { cwd: targetDir });
+  const untrackedRes = await exec('git', ['ls-files', '--others', '--exclude-standard'], { cwd: targetDir });
+  const allChanged = [
+    ...(diffRes.stdout || '').split('\n'),
+    ...(untrackedRes.stdout || '').split('\n')
+  ].map(l => l.replace(/\\/g, '/').trim()).filter(Boolean);
+  const tirionChanged = [...new Set(allChanged)].filter(f => f.startsWith('src/') || f.startsWith('test/'));
+
+  const tirionSummary = tirionRes.stdout ? tirionRes.stdout.slice(-1000) : null;
+
   if (tirionRes.timedOut) {
     return {
       ok: false,
       branch,
       error: 'Tirion execution timed out (12 minutes)',
       tirionUsed: true,
-      tirionSummary: tirionRes.stdout
+      tirionSummary,
+      tirionChanged
     };
   }
 
@@ -126,7 +142,8 @@ export async function runMechanic({ targetDir, decision, scoutContent = [], exec
       branch,
       error: truncatedErr,
       tirionUsed: true,
-      tirionSummary: tirionRes.stdout
+      tirionSummary,
+      tirionChanged
     };
   }
 
@@ -135,7 +152,8 @@ export async function runMechanic({ targetDir, decision, scoutContent = [], exec
     branch,
     error: null,
     tirionUsed: true,
-    tirionSummary: tirionRes.stdout
+    tirionSummary,
+    tirionChanged
   };
 }
 

@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readLedger, readJson } from './store.mjs';
+import { readLedger, readJson, dataPath } from './store.mjs';
 
-const NIGHT_STATE_PATH = 'state/night.json';
+const NIGHT_STATE_PATH = dataPath('state', 'night.json');
 
 export function renderReport({ ledger, events = [] } = {}) {
   const pkgs = ledger?.packages || [];
@@ -37,6 +37,12 @@ export function renderReport({ ledger, events = [] } = {}) {
     for (const u of updated) {
       const tirionStr = u.tirionUsed ? 'Yes' : 'No';
       md += `- **${u.package}** -> v${u.version} (Commit: \`${u.commit || 'N/A'}\`, Tirion used: ${tirionStr})\n  - Reason: ${u.reason}\n  - Time: ${u.timestamp}\n`;
+      if (u.tirionUsed) {
+        const tirionDesc = (u.tirionChanged && u.tirionChanged.length > 0)
+          ? `Tirion changed: ${u.tirionChanged.join(', ')}`
+          : `Tirion checked it, no change needed`;
+        md += `  - ${tirionDesc}\n`;
+      }
       if (u.note) {
         md += `  - Note: ${u.note}\n`;
       }
@@ -51,6 +57,15 @@ export function renderReport({ ledger, events = [] } = {}) {
     for (const f of failedOrNeeds) {
       const tirionStr = f.tirionUsed ? 'Yes' : 'No';
       md += `- **${f.package}** (Outcome: ${f.outcome}, Tirion used: ${tirionStr})\n  - Reason: ${f.reason}\n  - Time: ${f.timestamp}\n`;
+      if (f.branch) {
+        md += `  - Branch: \`${f.branch}\`\n`;
+      }
+      if (f.tirionUsed) {
+        const tirionDesc = (f.tirionChanged && f.tirionChanged.length > 0)
+          ? `Tirion changed: ${f.tirionChanged.join(', ')}`
+          : `Tirion checked it, no change needed`;
+        md += `  - ${tirionDesc}\n`;
+      }
       if (f.note) {
         md += `  - Note: ${f.note}\n`;
       }
@@ -77,9 +92,9 @@ export function renderReport({ ledger, events = [] } = {}) {
   return md;
 }
 
-const DEFAULT_REPORT_PATH = 'runs/morning-report.md';
+const DEFAULT_REPORT_PATH = dataPath('runs', 'morning-report.md');
 
-export function writeReport(ledger = readLedger(), events = readJson('state/events.json', []), reportPath = DEFAULT_REPORT_PATH) {
+export function writeReport(ledger = readLedger(), events = readJson(dataPath('state', 'events.json'), []), reportPath = DEFAULT_REPORT_PATH) {
   const md = renderReport({ ledger, events });
   const dir = path.dirname(reportPath);
   if (!fs.existsSync(dir)) {

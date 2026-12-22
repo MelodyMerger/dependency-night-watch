@@ -8,7 +8,7 @@
     "start": "node --env-file-if-exists=.env src/night.mjs",
     "once": "node --env-file-if-exists=.env src/night.mjs --once",
     "setup-target": "node src/setup-target.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --import ./test/setup.mjs --test test/*.test.mjs"
   },
   "keywords": [
     "omega",
