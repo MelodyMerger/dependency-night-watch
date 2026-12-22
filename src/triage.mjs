@@ -10,22 +10,16 @@ Example: {"package": "lodash", "version": "4.17.21", "risk": "high", "reason": "
 
 export function extractJson(text) {
   if (!text) return null;
-  const match = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-  const jsonStr = match ? match[1] : text;
-  try {
-    return JSON.parse(jsonStr.trim());
-  } catch (err) {
-    const start = text.indexOf('{');
-    const end = text.lastIndexOf('}');
-    if (start !== -1 && end !== -1 && end > start) {
-      try {
-        return JSON.parse(text.slice(start, end + 1));
-      } catch (e) {
-        return null;
-      }
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start !== -1 && end !== -1 && end > start) {
+    try {
+      return JSON.parse(text.slice(start, end + 1));
+    } catch (e) {
+      return null;
     }
-    return null;
   }
+  return null;
 }
 
 function getSeverityRank(severity) {

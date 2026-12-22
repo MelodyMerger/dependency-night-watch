@@ -19,52 +19,31 @@ async function setupTarget() {
   fs.mkdirSync(targetDir, { recursive: true });
   fs.cpSync(demoDir, targetDir, { recursive: true });
 
-  console.log('Initializing git repository...');
-  let res = await runExec('git', ['init'], { cwd: targetDir });
-  if (res.code !== 0) {
-    console.error('git init failed:', res.stderr || res.stdout);
-    process.exit(res.code);
-  }
-  res = await runExec('git', ['branch', '-M', 'main'], { cwd: targetDir });
-  if (res.code !== 0) {
-    console.error('git branch failed:', res.stderr || res.stdout);
-    process.exit(res.code);
+  async function run(cmd, args) {
+    const res = await runExec(cmd, args, { cwd: targetDir });
+    if (res.code !== 0) {
+      throw new Error(res.stderr || res.stdout || `${cmd} failed with code ${res.code}`);
+    }
   }
 
-  res = await runExec('git', ['config', 'user.name', 'Night Watch Agent'], { cwd: targetDir });
-  if (res.code !== 0) {
-    console.error('git config name failed:', res.stderr || res.stdout);
-    process.exit(res.code);
-  }
-  res = await runExec('git', ['config', 'user.email', 'night-watch@local'], { cwd: targetDir });
-  if (res.code !== 0) {
-    console.error('git config email failed:', res.stderr || res.stdout);
-    process.exit(res.code);
-  }
+  console.log('Initializing git repository...');
+  await run('git', ['init']);
+  await run('git', ['branch', '-M', 'main']);
+
+  await run('git', ['config', 'user.name', 'Night Watch Agent']);
+  await run('git', ['config', 'user.email', 'night-watch@local']);
 
   console.log('Running npm install in target...');
-  const installRes = await runExec('npm', ['install'], { cwd: targetDir });
-  if (installRes.code !== 0) {
-    console.error('npm install failed:', installRes.stderr || installRes.stdout);
-    process.exit(installRes.code);
-  }
+  await run('npm', ['install']);
 
   console.log('Making initial commit...');
-  res = await runExec('git', ['add', '.'], { cwd: targetDir });
-  if (res.code !== 0) {
-    console.error('git add failed:', res.stderr || res.stdout);
-    process.exit(res.code);
-  }
-  res = await runExec('git', ['commit', '-m', 'Initial commit'], { cwd: targetDir });
-  if (res.code !== 0) {
-    console.error('git commit failed:', res.stderr || res.stdout);
-    process.exit(res.code);
-  }
+  await run('git', ['add', '.']);
+  await run('git', ['commit', '-m', 'Initial commit']);
 
   console.log(`Target setup complete at ${targetDir}`);
 }
 
 setupTarget().catch((err) => {
-  console.error('Setup failed:', err);
-  process.exit(1);
+  console.error('Setup failed:', err.message || err);
+  process.exitCode = 1;
 });

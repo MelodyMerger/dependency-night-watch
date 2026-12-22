@@ -35,7 +35,8 @@ export function runExec(cmd, args = [], options = {}) {
       timer = setTimeout(() => {
         timedOut = true;
         if (process.platform === 'win32') {
-          spawn('taskkill', ['/pid', child.pid, '/T', '/F'], { shell: false });
+          const taskkillPath = path.join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'taskkill.exe');
+          spawn(taskkillPath, ['/pid', child.pid, '/T', '/F'], { shell: false });
         } else {
           child.kill('SIGKILL');
         }

@@ -1,11 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { triageSpec, reporterSpec, crewWorkflow } from '../../src/crew.mjs';
 import { AgentWorkflowRunner, OmegaRuntime, ProviderRegistry, ToolRegistry, tool } from '@future-agi/omega-core';
 import { liveOrScripted } from '@future-agi/omega-core/testing';
 
-const targetDir = process.argv[2];
-const workDir = process.argv[3];
+function assertInsideTmp(dir) {
+  if (!dir) throw new Error('Directory required');
+  const resolved = path.resolve(dir);
+  const tmp = path.resolve(os.tmpdir());
+  const isWin = process.platform === 'win32';
+  const normResolved = isWin ? resolved.toLowerCase() : resolved;
+  const normTmp = isWin ? tmp.toLowerCase() : tmp;
+  const relative = path.relative(normTmp, normResolved);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error(`Path ${resolved} must be inside os.tmpdir()`);
+  }
+  return resolved;
+}
+
+const targetDir = assertInsideTmp(process.argv[2]);
+const workDir = assertInsideTmp(process.argv[3]);
 const callsJsonlPath = path.join(workDir, 'calls.jsonl');
 
 function logCall(entry) {

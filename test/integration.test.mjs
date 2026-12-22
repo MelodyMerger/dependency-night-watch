@@ -6,8 +6,8 @@ import os from 'node:os';
 import { inspect } from '../src/inspector.mjs';
 import runExec from '../src/exec.mjs';
 
-test('integration test: inspect commits, merges to main and leaves a clean tree on success, and cleans up on failure', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'night-watch-int-'));
+async function setupTestRepo(prefix) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const targetDir = path.join(tmpDir, 'target');
   fs.mkdirSync(targetDir, { recursive: true });
 
@@ -38,6 +38,11 @@ test('integration test: inspect commits, merges to main and leaves a clean tree 
 
   await runExec('git', ['add', '.'], { cwd: targetDir });
   await runExec('git', ['commit', '-m', 'Initial commit'], { cwd: targetDir });
+  return { tmpDir, targetDir };
+}
+
+test('integration test: inspect commits, merges to main and leaves a clean tree on success, and cleans up on failure', async () => {
+  const { tmpDir, targetDir } = await setupTestRepo('night-watch-int-');
 
   // Create a feature branch
   const branch = 'night-watch/lodash-4.17.21';
@@ -81,32 +86,7 @@ test('integration test: inspect commits, merges to main and leaves a clean tree 
 });
 
 test('integration test: failed update leaves main unchanged and cleans up branch', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'night-watch-fail-'));
-  const targetDir = path.join(tmpDir, 'target');
-  fs.mkdirSync(targetDir, { recursive: true });
-
-  await runExec('git', ['init'], { cwd: targetDir });
-  await runExec('git', ['branch', '-M', 'main'], { cwd: targetDir });
-  await runExec('git', ['config', 'user.name', 'Integration Test'], { cwd: targetDir });
-  await runExec('git', ['config', 'user.email', 'int@test.local'], { cwd: targetDir });
-
-  fs.writeFileSync(path.join(targetDir, 'package.json'), JSON.stringify({
-    name: 'test-target',
-    version: '1.0.0',
-    dependencies: { lodash: '4.17.15' }
-  }, null, 2));
-  fs.writeFileSync(path.join(targetDir, '.gitignore'), 'node_modules/\n');
-  fs.writeFileSync(path.join(targetDir, 'package-lock.json'), JSON.stringify({
-    name: 'test-target',
-    lockfileVersion: 2,
-    packages: {
-      "": { name: "test-target", version: "1.0.0", dependencies: { lodash: "4.17.15" } },
-      "node_modules/lodash": { version: "4.17.15" }
-    }
-  }, null, 2));
-
-  await runExec('git', ['add', '.'], { cwd: targetDir });
-  await runExec('git', ['commit', '-m', 'Initial commit'], { cwd: targetDir });
+  const { tmpDir, targetDir } = await setupTestRepo('night-watch-fail-');
 
   const branch = 'night-watch/lodash-fail-4.17.21';
   await runExec('git', ['checkout', '-b', branch], { cwd: targetDir });
