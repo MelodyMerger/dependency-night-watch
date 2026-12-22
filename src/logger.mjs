@@ -16,6 +16,7 @@ export function log(agent, message) {
   const timestamp = new Date().toISOString();
   const line = `${timestamp} | ${agent} | ${message}\n`;
   fs.appendFileSync(logPath, line, 'utf8');
+  console.log(`${timestamp} | ${agent} | ${message}`);
 }
 
 export function logProcessStart() {

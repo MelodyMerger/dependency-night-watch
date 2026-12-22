@@ -8,9 +8,17 @@ import { writeReport } from './report.mjs';
 
 const NIGHT_STATE_PATH = 'state/night.json';
 const CHECKPOINT_PATH = 'state/checkpoint.json';
+const EVENTS_PATH = 'state/events.json';
+
+function recordEvent(event) {
+  const events = readJson(EVENTS_PATH, []);
+  events.push({ timestamp: new Date().toISOString(), ...event });
+  writeJson(EVENTS_PATH, events);
+}
 
 async function main() {
   logProcessStart();
+  recordEvent({ kind: 'process.start', message: `Process started with PID ${process.pid}` });
 
   // 1. Track night start time in state/night.json so restart does not reset NIGHT_HOURS
   let nightState = readJson(NIGHT_STATE_PATH);
@@ -40,10 +48,14 @@ async function main() {
       const cpData = readJson(CHECKPOINT_PATH);
       if (cpData && cpData.checkpoint) {
         resumeCheckpoint = cpData.checkpoint;
-        const stepNum = resumeCheckpoint.superstep || resumeCheckpoint.phase || 'X';
-        const finishedNodes = resumeCheckpoint.completedNodeIds || [];
-        log('system', `picked up again from step ${stepNum} of 5`);
-        log('system', `Finished steps before resumption: ${finishedNodes.join(', ')}`);
+        const nextNodeIds = resumeCheckpoint.nextNodeIds || [];
+        const stepName = nextNodeIds[0] || 'scout';
+        const STEPS = ['scout', 'triage', 'mechanic', 'inspector', 'reporter'];
+        const stepIndex = STEPS.indexOf(stepName);
+        const position = stepIndex !== -1 ? stepIndex + 1 : 1;
+        const msg = `picked up again from step ${stepName} (${position} of 5)`;
+        log('system', msg);
+        recordEvent({ kind: 'workflow.resume', message: msg });
       }
     }
 
@@ -66,11 +78,14 @@ async function main() {
 
       // Write morning report after every cycle
       writeReport();
+      recordEvent({ kind: 'cycle.success', message: 'Cycle completed successfully' });
       log('system', 'Cycle completed successfully and report updated.');
 
     } catch (err) {
       consecutiveFailures++;
-      log('system', `Cycle error (attempt ${consecutiveFailures}): ${err.message}`);
+      const errMsg = `Cycle error (attempt ${consecutiveFailures}): ${err.message}`;
+      log('system', errMsg);
+      recordEvent({ kind: 'cycle.error', message: errMsg });
       
       if (consecutiveFailures >= 3) {
         log('system', `Cycle failed 3 consecutive times. Removing checkpoint.`);

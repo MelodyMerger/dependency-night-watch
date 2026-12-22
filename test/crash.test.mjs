@@ -5,13 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { crewWorkflow, triageSpec, reporterSpec } from '../src/crew.mjs';
-import { AgentWorkflowRunner, OmegaRuntime, ProviderRegistry, ToolRegistry, tool } from '@future-agi/omega-core';
+import { createCrew } from '../src/crew.mjs';
 import { liveOrScripted } from '@future-agi/omega-core/testing';
+import { ProviderRegistry } from '@future-agi/omega-core';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-test('crash during mechanic step and resume without re-running scout', async () => {
+test('crash during mechanic step and resume proves scout=1, triage=1, mechanic=2', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'night-watch-crash-'));
   const targetDir = path.join(tmpDir, 'target');
   const workDir = path.join(tmpDir, 'state');
@@ -24,38 +24,36 @@ test('crash during mechanic step and resume without re-running scout', async () 
     dependencies: { lodash: '4.17.15' }
   }, null, 2));
 
+  const callsJsonlPath = path.join(workDir, 'calls.jsonl');
   const childScript = path.join(__dirname, 'fixtures', 'crash-child.mjs');
   const child = spawn(process.execPath, [childScript, targetDir, workDir], { stdio: 'ignore' });
 
-  const checkpointPath = path.join(workDir, 'checkpoint.json');
   let waited = 0;
-  while (!fs.existsSync(checkpointPath)) {
-    if (child.exitCode !== null || waited > 15000) {
+  let mechanicCalledInChild = false;
+  while (!mechanicCalledInChild) {
+    if (child.exitCode !== null || waited > 20000) {
       child.kill('SIGKILL');
-      throw new Error('Child process exited or timed out before reaching checkpoint');
+      throw new Error('Child process exited or timed out before mechanic call');
     }
     await new Promise(r => setTimeout(r, 100));
     waited += 100;
+
+    if (fs.existsSync(callsJsonlPath)) {
+      const content = fs.readFileSync(callsJsonlPath, 'utf8');
+      if (content.includes('"name":"mechanic"')) {
+        mechanicCalledInChild = true;
+      }
+    }
   }
 
   child.kill('SIGKILL');
 
+  const checkpointPath = path.join(workDir, 'checkpoint.json');
+  assert.ok(fs.existsSync(checkpointPath), 'Checkpoint should exist');
   const cpData = JSON.parse(fs.readFileSync(checkpointPath, 'utf8'));
 
-  let scoutCalls = 0;
-  let mechanicCalls = 0;
-  let inspectorCalls = 0;
-
-  const model = liveOrScripted({
-    scripted: {
-      id: 'scripted-model',
-      turns: [
-        () => ({ content: JSON.stringify({ package: 'lodash', version: '4.17.21', risk: 'low', reason: 'update' }) }),
-        () => ({ content: 'Report on update.' })
-      ]
-    },
-    maxCalls: 5
-  });
+  const { crewWorkflow, triageSpec, reporterSpec } = await import('../src/crew.mjs');
+  const { AgentWorkflowRunner, OmegaRuntime, ToolRegistry, tool } = await import('@future-agi/omega-core');
 
   const tools = new ToolRegistry();
   tools.register(tool({
@@ -63,7 +61,7 @@ test('crash during mechanic step and resume without re-running scout', async () 
     description: 'Scout',
     inputSchema: {},
     execute: async () => {
-      scoutCalls++;
+      fs.appendFileSync(callsJsonlPath, JSON.stringify({ agent: 'tool', name: 'scout' }) + '\n', 'utf8');
       return [{ name: 'lodash', current: '4.17.15', wanted: '4.17.21', latest: '4.17.21', type: 'dependencies', severity: 'none' }];
     }
   }));
@@ -73,7 +71,7 @@ test('crash during mechanic step and resume without re-running scout', async () 
     description: 'Mechanic',
     inputSchema: {},
     execute: async () => {
-      mechanicCalls++;
+      fs.appendFileSync(callsJsonlPath, JSON.stringify({ agent: 'tool', name: 'mechanic' }) + '\n', 'utf8');
       return { ok: true, branch: 'night-watch/lodash-4.17.21', decision: { package: 'lodash', version: '4.17.21' } };
     }
   }));
@@ -83,24 +81,53 @@ test('crash during mechanic step and resume without re-running scout', async () 
     description: 'Inspector',
     inputSchema: {},
     execute: async () => {
-      inspectorCalls++;
+      fs.appendFileSync(callsJsonlPath, JSON.stringify({ agent: 'tool', name: 'inspector' }) + '\n', 'utf8');
       return { outcome: 'updated', reason: 'ok', commit: 'abcdef' };
     }
   }));
 
-  const runtime = new OmegaRuntime({ tools, providers: new ProviderRegistry().register(model) });
-  const runner = new AgentWorkflowRunner({
-    runtime,
-    agents: [triageSpec(model), reporterSpec(model)]
+  const resumeModel = liveOrScripted({
+    scripted: {
+      id: 'scripted-model-resume',
+      turns: [
+        () => {
+          fs.appendFileSync(callsJsonlPath, JSON.stringify({ agent: 'model', name: 'reporter' }) + '\n', 'utf8');
+          return { content: 'Report on update.' };
+        }
+      ]
+    },
+    maxCalls: 5
   });
 
-  const wf = crewWorkflow(model);
+  const runtime = new OmegaRuntime({ tools, providers: new ProviderRegistry().register(resumeModel) });
+  const runner = new AgentWorkflowRunner({
+    runtime,
+    agents: [triageSpec(resumeModel), reporterSpec(resumeModel)]
+  });
+
+  const wf = crewWorkflow(resumeModel);
   const resumedResult = await runner.resume(wf, { input: { targetDir, finished: [] } }, { checkpoint: cpData.checkpoint });
 
-  assert.strictEqual(scoutCalls, 0, 'Scout should not have run again after resume');
-  assert.strictEqual(mechanicCalls, 1, 'Mechanic should have run after resume');
-  assert.strictEqual(inspectorCalls, 1, 'Inspector should have run after resume');
   assert.strictEqual(resumedResult.status, 'succeeded');
+
+  // Count total calls from calls.jsonl across both processes
+  let finalScout = 0;
+  let finalTriage = 0;
+  let finalMechanic = 0;
+
+  if (fs.existsSync(callsJsonlPath)) {
+    const lines = fs.readFileSync(callsJsonlPath, 'utf8').split('\n').filter(Boolean);
+    for (const line of lines) {
+      const entry = JSON.parse(line);
+      if (entry.name === 'scout') finalScout++;
+      if (entry.name === 'triage') finalTriage++;
+      if (entry.name === 'mechanic') finalMechanic++;
+    }
+  }
+
+  assert.strictEqual(finalScout, 1, 'Scout should have been called exactly 1 time');
+  assert.strictEqual(finalTriage, 1, 'Triage model should have been called exactly 1 time');
+  assert.strictEqual(finalMechanic, 2, 'Mechanic should have been called exactly 2 times (once before crash, once after resume)');
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

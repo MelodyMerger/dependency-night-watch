@@ -1,5 +1,7 @@
 import runExec from './exec.mjs';
 import config from './config.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export async function runMechanic({ targetDir, decision, exec = runExec, cfg = config }) {
   if (!decision || !decision.package || !decision.version) {
@@ -14,9 +16,20 @@ export async function runMechanic({ targetDir, decision, exec = runExec, cfg = c
   await exec('git', ['clean', '-fd'], { cwd: targetDir });
 
   // Ensure main exists and checkout main
-  await exec('git', ['checkout', 'main'], { cwd: targetDir }).catch(async () => {
-    await exec('git', ['checkout', 'master'], { cwd: targetDir });
-  });
+  const coMain = await exec('git', ['checkout', 'main'], { cwd: targetDir });
+  if (coMain.code !== 0) {
+    const coMaster = await exec('git', ['checkout', 'master'], { cwd: targetDir });
+    if (coMaster.code !== 0) {
+      return { ok: false, branch: null, error: `Failed to checkout main/master: ${coMaster.stderr}` };
+    }
+  }
+
+  const hasLock = fs.existsSync(path.join(targetDir, 'package-lock.json'));
+  const installArgs = hasLock ? ['ci'] : ['install'];
+  const ciRes = await exec('npm', installArgs, { cwd: targetDir });
+  if (ciRes.code !== 0) {
+    return { ok: false, branch: null, error: `npm ${hasLock ? 'ci' : 'install'} failed after reset: ${ciRes.stderr}` };
+  }
 
   // Create or checkout branch
   const branchRes = await exec('git', ['checkout', '-B', branch], { cwd: targetDir });

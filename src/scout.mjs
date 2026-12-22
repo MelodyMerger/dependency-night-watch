@@ -1,50 +1,56 @@
 import runExec from './exec.mjs';
 
-export function parseOutdated(json) {
-  try {
-    const data = typeof json === 'string' ? JSON.parse(json) : json;
-    if (!data || typeof data !== 'object') return [];
-    return Object.entries(data).map(([name, info]) => ({
-      name,
-      current: info.current || '',
-      wanted: info.wanted || '',
-      latest: info.latest || '',
-      type: info.type || 'dependencies',
-      severity: 'none'
-    }));
-  } catch (err) {
+export function parseOutdated(jsonStr) {
+  if (jsonStr === undefined || jsonStr === null || jsonStr.trim() === '') {
     return [];
   }
+  let data;
+  try {
+    data = JSON.parse(jsonStr);
+  } catch (err) {
+    throw new Error(`Failed to parse npm outdated JSON: ${err.message}`);
+  }
+  if (!data || typeof data !== 'object') {
+    throw new Error('Invalid npm outdated output format');
+  }
+  if (data.error) {
+    throw new Error(`npm outdated error: ${data.error.summary || JSON.stringify(data.error)}`);
+  }
+  return Object.entries(data).map(([name, info]) => ({
+    name,
+    current: info.current || '',
+    wanted: info.wanted || '',
+    latest: info.latest || '',
+    type: info.type || 'dependencies',
+    severity: 'none'
+  }));
 }
 
-export function parseAudit(json) {
-  try {
-    const data = typeof json === 'string' ? JSON.parse(json) : json;
-    const severityMap = {};
-    if (!data) return severityMap;
-
-    // npm audit v2 format: vulnerabilities.<name>.severity
-    if (data.vulnerabilities && typeof data.vulnerabilities === 'object') {
-      for (const [name, vuln] of Object.entries(data.vulnerabilities)) {
-        if (vuln && vuln.severity) {
-          severityMap[name] = vuln.severity;
-        }
-      }
-    }
-
-    // npm audit v1 format or advisories
-    if (data.advisories && typeof data.advisories === 'object') {
-      for (const adv of Object.values(data.advisories)) {
-        if (adv && adv.module_name && adv.severity) {
-          severityMap[adv.module_name] = adv.severity;
-        }
-      }
-    }
-
-    return severityMap;
-  } catch (err) {
+export function parseAudit(jsonStr) {
+  if (jsonStr === undefined || jsonStr === null || jsonStr.trim() === '') {
     return {};
   }
+  let data;
+  try {
+    data = JSON.parse(jsonStr);
+  } catch (err) {
+    throw new Error(`Failed to parse npm audit JSON: ${err.message}`);
+  }
+  if (!data || typeof data !== 'object') {
+    throw new Error('Invalid npm audit output format');
+  }
+  if (data.error) {
+    throw new Error(`npm audit error: ${data.error.summary || JSON.stringify(data.error)}`);
+  }
+  const severityMap = {};
+  if (data.vulnerabilities && typeof data.vulnerabilities === 'object') {
+    for (const [name, vuln] of Object.entries(data.vulnerabilities)) {
+      if (vuln && vuln.severity) {
+        severityMap[name] = vuln.severity;
+      }
+    }
+  }
+  return severityMap;
 }
 
 export async function scout({ targetDir, finished = [], exec = runExec }) {

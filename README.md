@@ -45,10 +45,11 @@ Dependency Night Watch runs an automated overnight loop that inspects outdated a
   ```
 
 ## Pull-the-Plug Test (Durability)
-Run the test suite to verify crash resistance, checkpoint recovery, and workflow resumption without repeating completed steps:
-```bash
-npm test
-```
+To test crash resilience and recovery by hand:
+1. Start the night watch: `npm start`
+2. Close the terminal or stop the process (press Ctrl+C or kill it) while the mechanic works.
+3. Start it again: `npm start`
+4. Inspect `runs/night-shift.log` to look for "picked up again" proving that the workflow resumed from its checkpoint without re-running completed steps.
 
 ## Honest Limits
 - Operates on a single configured target directory (`TARGET_DIR`).

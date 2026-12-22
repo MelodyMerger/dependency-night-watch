@@ -127,7 +127,7 @@ export function crewWorkflow(model) {
       inputStep(),
       toolStep("scout", "scout", { arguments: { targetDir: "{{input.targetDir}}", finished: "{{input.finished}}" } }),
       agentStep("triage", triageSpec(model), {
-        input: "Here are the outdated packages found by scout:\n{{JSON.stringify(nodes.scout.content)}}\n\nChoose one package to update according to instructions."
+        input: "Here are the outdated packages found by scout:\n{{nodes.scout.content}}\n\nChoose one package to update according to instructions."
       }),
       toolStep("mechanic", "mechanic", {
         arguments: {
@@ -145,7 +145,7 @@ export function crewWorkflow(model) {
         }
       }),
       agentStep("reporter", reporterSpec(model), {
-        input: "Summarize this cycle's inspector outcome:\n{{JSON.stringify(nodes.inspector.content)}}"
+        input: "Summarize this cycle's inspector outcome:\n{{nodes.inspector.content}}"
       }),
       outputStep("final", { inputFrom: "nodes.reporter.content" })
     ]
@@ -182,10 +182,18 @@ export function createCrew({ config = globalConfig, model = createGeminiModel(gl
 
   return {
     async run(input) {
-      return runner.run(wf, { input });
+      const res = await runner.run(wf, { input });
+      if (res.status !== 'succeeded') {
+        throw new Error(`Workflow run failed with status ${res.status}: ${res.error || JSON.stringify(res)}`);
+      }
+      return res;
     },
     async resume(checkpoint, input) {
-      return runner.resume(wf, { input }, { checkpoint });
+      const res = await runner.resume(wf, { input }, { checkpoint });
+      if (res.status !== 'succeeded') {
+        throw new Error(`Workflow resume failed with status ${res.status}: ${res.error || JSON.stringify(res)}`);
+      }
+      return res;
     }
   };
 }

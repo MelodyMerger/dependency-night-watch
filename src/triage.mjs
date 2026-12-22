@@ -71,7 +71,10 @@ export function pickFallback(packages) {
   });
 
   const best = sorted[0];
-  const version = best.wanted || best.latest;
+  let version = best.wanted || best.latest;
+  if (version === best.current && best.latest) {
+    version = best.latest;
+  }
   const severity = (best.severity || '').toLowerCase();
   const risk = severity === 'critical' || severity === 'high' ? 'high' : severity === 'moderate' ? 'medium' : 'low';
 
@@ -105,7 +108,7 @@ export function resolveDecision(text, packages) {
     return pickFallback(packages);
   }
 
-  const validVersion = matchPkg.wanted === parsed.version || matchPkg.latest === parsed.version;
+  const validVersion = (matchPkg.wanted === parsed.version || matchPkg.latest === parsed.version) && parsed.version !== matchPkg.current;
   if (!validVersion) {
     return pickFallback(packages);
   }

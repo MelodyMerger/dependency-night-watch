@@ -20,11 +20,27 @@ async function setupTarget() {
   fs.cpSync(demoDir, targetDir, { recursive: true });
 
   console.log('Initializing git repository...');
-  await runExec('git', ['init'], { cwd: targetDir });
-  await runExec('git', ['branch', '-M', 'main'], { cwd: targetDir });
+  let res = await runExec('git', ['init'], { cwd: targetDir });
+  if (res.code !== 0) {
+    console.error('git init failed:', res.stderr || res.stdout);
+    process.exit(res.code);
+  }
+  res = await runExec('git', ['branch', '-M', 'main'], { cwd: targetDir });
+  if (res.code !== 0) {
+    console.error('git branch failed:', res.stderr || res.stdout);
+    process.exit(res.code);
+  }
 
-  await runExec('git', ['config', 'user.name', 'Night Watch Agent'], { cwd: targetDir });
-  await runExec('git', ['config', 'user.email', 'night-watch@local'], { cwd: targetDir });
+  res = await runExec('git', ['config', 'user.name', 'Night Watch Agent'], { cwd: targetDir });
+  if (res.code !== 0) {
+    console.error('git config name failed:', res.stderr || res.stdout);
+    process.exit(res.code);
+  }
+  res = await runExec('git', ['config', 'user.email', 'night-watch@local'], { cwd: targetDir });
+  if (res.code !== 0) {
+    console.error('git config email failed:', res.stderr || res.stdout);
+    process.exit(res.code);
+  }
 
   console.log('Running npm install in target...');
   const installRes = await runExec('npm', ['install'], { cwd: targetDir });
@@ -34,8 +50,16 @@ async function setupTarget() {
   }
 
   console.log('Making initial commit...');
-  await runExec('git', ['add', '.'], { cwd: targetDir });
-  await runExec('git', ['commit', '-m', 'Initial commit'], { cwd: targetDir });
+  res = await runExec('git', ['add', '.'], { cwd: targetDir });
+  if (res.code !== 0) {
+    console.error('git add failed:', res.stderr || res.stdout);
+    process.exit(res.code);
+  }
+  res = await runExec('git', ['commit', '-m', 'Initial commit'], { cwd: targetDir });
+  if (res.code !== 0) {
+    console.error('git commit failed:', res.stderr || res.stdout);
+    process.exit(res.code);
+  }
 
   console.log(`Target setup complete at ${targetDir}`);
 }

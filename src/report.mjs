@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readLedger } from './store.mjs';
+import { readLedger, readJson } from './store.mjs';
+
+const NIGHT_STATE_PATH = 'state/night.json';
 
 export function renderReport({ ledger, events = [] } = {}) {
   const pkgs = ledger?.packages || [];
@@ -9,11 +11,14 @@ export function renderReport({ ledger, events = [] } = {}) {
 
   const crashesAndResumes = events.filter(e => 
     e.kind === 'workflow.checkpointed' || 
+    e.kind === 'workflow.resume' ||
+    e.kind === 'cycle.error' ||
     (e.message && (e.message.includes('resume') || e.message.includes('crash') || e.message.includes('error')))
   );
 
+  const nightState = readJson(NIGHT_STATE_PATH, {});
   const times = pkgs.map(p => p.timestamp).filter(Boolean);
-  const startTime = times.length > 0 ? times[0] : new Date().toISOString();
+  const startTime = nightState.startTime ? new Date(nightState.startTime).toISOString() : (times.length > 0 ? times[0] : new Date().toISOString());
   const endTime = new Date().toISOString();
 
   let md = `# Good morning - Dependency Night Watch Report\n\n`;
@@ -58,7 +63,7 @@ export function renderReport({ ledger, events = [] } = {}) {
 
 const DEFAULT_REPORT_PATH = 'runs/morning-report.md';
 
-export function writeReport(ledger = readLedger(), events = [], reportPath = DEFAULT_REPORT_PATH) {
+export function writeReport(ledger = readLedger(), events = readJson('state/events.json', []), reportPath = DEFAULT_REPORT_PATH) {
   const md = renderReport({ ledger, events });
   const dir = path.dirname(reportPath);
   if (!fs.existsSync(dir)) {

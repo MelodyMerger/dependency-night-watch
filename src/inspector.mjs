@@ -17,29 +17,27 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
     return { outcome: 'needs_human', reason: 'Invalid or missing decision', commit: null, sonar: null };
   }
 
-  // 1. Check if package.json or installed version changed to decision.version
-  const pkgJsonPath = path.join(targetDir, 'package.json');
-  const pkgJson = readJson(pkgJsonPath, {});
-  const depVersion = pkgJson.dependencies?.[decision.package] || pkgJson.devDependencies?.[decision.package];
-  
-  // Also check installed version via npm list or node_modules
+  if (!mechanic || mechanic.ok === false) {
+    await cleanupFailure(targetDir, exec, mechanic?.branch);
+    return { outcome: 'needs_human', reason: mechanic?.error || 'Mechanic failed', commit: null, sonar: null };
+  }
+
+  // 1. Check if installed version via npm list equals decision.version exactly
   const npmListRes = await exec('npm', ['list', decision.package, '--json', '--depth=0'], { cwd: targetDir });
   let installedVersionMatch = false;
   try {
     const listData = JSON.parse(npmListRes.stdout);
     const resolvedVer = listData.dependencies?.[decision.package]?.version;
-    if (resolvedVer === decision.version || depVersion?.includes(decision.version)) {
+    if (resolvedVer === decision.version) {
       installedVersionMatch = true;
     }
   } catch (err) {
-    if (depVersion?.includes(decision.version)) {
-      installedVersionMatch = true;
-    }
+    installedVersionMatch = false;
   }
 
-  if (!installedVersionMatch && !depVersion) {
+  if (!installedVersionMatch) {
     await cleanupFailure(targetDir, exec, mechanic?.branch);
-    return { outcome: 'needs_human', reason: `Package ${decision.package} version did not update to ${decision.version}`, commit: null, sonar: null };
+    return { outcome: 'needs_human', reason: `Package ${decision.package} installed version did not update to ${decision.version} exactly`, commit: null, sonar: null };
   }
 
   // 2. Run npm test
@@ -77,9 +75,9 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
 
   const commitMsg = `Update ${decision.package} to ${decision.version}`;
   const commitRes = await exec('git', [
-    'commit',
     '-c', 'user.name=Night Watch',
     '-c', 'user.email=night-watch@localhost',
+    'commit',
     '-m', commitMsg
   ], { cwd: targetDir });
 
@@ -92,13 +90,25 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
   const commitSha = revRes.stdout.trim();
 
   // Merge into main
-  await exec('git', ['checkout', 'main'], { cwd: targetDir }).catch(async () => {
-    await exec('git', ['checkout', 'master'], { cwd: targetDir });
-  });
+  const coMain = await exec('git', ['checkout', 'main'], { cwd: targetDir });
+  if (coMain.code !== 0) {
+    const coMaster = await exec('git', ['checkout', 'master'], { cwd: targetDir });
+    if (coMaster.code !== 0) {
+      await cleanupFailure(targetDir, exec, mechanic?.branch);
+      return { outcome: 'needs_human', reason: `Failed to checkout main/master for merge: ${coMaster.stderr}`, commit: commitSha, sonar: null };
+    }
+  }
 
   const branchName = mechanic?.branch || `night-watch/${decision.package}-${decision.version}`;
-  const mergeRes = await exec('git', ['merge', '--no-ff', branchName], { cwd: targetDir });
+  const mergeRes = await exec('git', [
+    '-c', 'user.name=Night Watch',
+    '-c', 'user.email=night-watch@localhost',
+    'merge',
+    '--no-ff',
+    branchName
+  ], { cwd: targetDir });
   if (mergeRes.code !== 0) {
+    await cleanupFailure(targetDir, exec, branchName);
     return { outcome: 'needs_human', reason: `Failed to merge branch into main: ${mergeRes.stderr}`, commit: commitSha, sonar: null };
   }
 
@@ -137,11 +147,18 @@ export async function inspect({ targetDir, decision, mechanic, exec = runExec, c
 async function cleanupFailure(targetDir, exec, branch) {
   await exec('git', ['reset', '--hard'], { cwd: targetDir });
   await exec('git', ['clean', '-fd'], { cwd: targetDir });
-  await exec('git', ['checkout', 'main'], { cwd: targetDir }).catch(async () => {
+  const coMain = await exec('git', ['checkout', 'main'], { cwd: targetDir });
+  if (coMain.code !== 0) {
     await exec('git', ['checkout', 'master'], { cwd: targetDir });
-  });
+  }
   if (branch) {
     await exec('git', ['branch', '-D', branch], { cwd: targetDir }).catch(() => {});
+  }
+  const hasLock = fs.existsSync(path.join(targetDir, 'package-lock.json'));
+  const installArgs = hasLock ? ['ci'] : ['install'];
+  const ciRes = await exec('npm', installArgs, { cwd: targetDir });
+  if (ciRes.code !== 0) {
+    console.error(`Error: npm ${hasLock ? 'ci' : 'install'} failed during cleanup: ${ciRes.stderr}`);
   }
 }
 

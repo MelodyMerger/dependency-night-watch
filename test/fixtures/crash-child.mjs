@@ -6,6 +6,11 @@ import { liveOrScripted } from '@future-agi/omega-core/testing';
 
 const targetDir = process.argv[2];
 const workDir = process.argv[3];
+const callsJsonlPath = path.join(workDir, 'calls.jsonl');
+
+function logCall(entry) {
+  fs.appendFileSync(callsJsonlPath, JSON.stringify(entry) + '\n', 'utf8');
+}
 
 if (!fs.existsSync(targetDir)) {
   fs.mkdirSync(targetDir, { recursive: true });
@@ -16,12 +21,21 @@ if (!fs.existsSync(targetDir)) {
   }, null, 2));
 }
 
+let turnCount = 0;
 const model = liveOrScripted({
   scripted: {
     id: 'scripted-triage',
     turns: [
-      () => ({ content: JSON.stringify({ package: 'lodash', version: '4.17.21', risk: 'low', reason: 'update lodash' }) }),
-      () => ({ content: 'Updated lodash successfully.' })
+      () => {
+        turnCount++;
+        logCall({ agent: 'model', name: 'triage', turn: turnCount });
+        return { content: JSON.stringify({ package: 'lodash', version: '4.17.21', risk: 'low', reason: 'update lodash' }) };
+      },
+      () => {
+        turnCount++;
+        logCall({ agent: 'model', name: 'reporter', turn: turnCount });
+        return { content: 'Updated lodash successfully.' };
+      }
     ]
   },
   maxCalls: 5
@@ -32,7 +46,10 @@ tools.register(tool({
   name: 'scout',
   description: 'Scout',
   inputSchema: {},
-  execute: async () => [{ name: 'lodash', current: '4.17.15', wanted: '4.17.21', latest: '4.17.21', type: 'dependencies', severity: 'none' }]
+  execute: async () => {
+    logCall({ agent: 'tool', name: 'scout' });
+    return [{ name: 'lodash', current: '4.17.15', wanted: '4.17.21', latest: '4.17.21', type: 'dependencies', severity: 'none' }];
+  }
 }));
 
 tools.register(tool({
@@ -40,6 +57,7 @@ tools.register(tool({
   description: 'Mechanic that hangs',
   inputSchema: {},
   execute: async () => {
+    logCall({ agent: 'tool', name: 'mechanic' });
     await new Promise(() => {});
   }
 }));
@@ -48,7 +66,10 @@ tools.register(tool({
   name: 'inspector',
   description: 'Inspector',
   inputSchema: {},
-  execute: async () => ({ outcome: 'updated', reason: 'ok', commit: '1234567' })
+  execute: async () => {
+    logCall({ agent: 'tool', name: 'inspector' });
+    return { outcome: 'updated', reason: 'ok', commit: '1234567' };
+  }
 }));
 
 const runtime = new OmegaRuntime({ tools, providers: new ProviderRegistry().register(model) });
