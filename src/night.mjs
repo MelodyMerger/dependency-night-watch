@@ -34,8 +34,9 @@ function checkAndLogResume() {
   if (!cpData || !cpData.checkpoint) return null;
   const resumeCheckpoint = cpData.checkpoint;
   const nextNodeIds = resumeCheckpoint.nextNodeIds || [];
-  const stepName = nextNodeIds[0] || 'scout';
+  const completedNodeIds = resumeCheckpoint.completedNodeIds || [];
   const STEPS = ['scout', 'triage', 'mechanic', 'inspector', 'reporter'];
+  const stepName = nextNodeIds[0] || STEPS.find(s => !completedNodeIds.includes(s)) || 'scout';
   const stepIndex = STEPS.indexOf(stepName);
   const position = stepIndex !== -1 ? stepIndex + 1 : 1;
   const msg = `picked up again from step ${stepName} (${position} of 5)`;

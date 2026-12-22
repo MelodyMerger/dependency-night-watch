@@ -63,7 +63,9 @@ export function renderReport({ ledger, events = [] } = {}) {
     md += `*No crashes or resumptions recorded.*\n\n`;
   } else {
     for (const c of crashesAndResumes) {
-      md += `- [${c.timestamp || new Date().toISOString()}] ${c.kind || 'event'}: ${c.message || JSON.stringify(c)}\n`;
+      const msg = String(c.message || JSON.stringify(c)).replace(/\r?\n/g, ' ');
+      const line = `- [${c.timestamp || new Date().toISOString()}] ${c.kind || 'event'}: ${msg}`.slice(0, 200);
+      md += `${line}\n`;
     }
     md += `\n`;
   }

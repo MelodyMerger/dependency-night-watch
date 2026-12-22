@@ -22,12 +22,83 @@ import { appendLedgerEntry } from './store.mjs';
 import { log as defaultLog } from './logger.mjs';
 import { writeJson } from './store.mjs';
 
+export function createRetryingFetch(baseFetch = globalThis.fetch, sleep = (ms) => new Promise(r => setTimeout(r, ms)), logFn = defaultLog) {
+  return async (url, options = {}) => {
+    const defaultDelays = [20, 40, 60, 90, 90];
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      let response;
+      try {
+        response = await baseFetch(url, options);
+      } catch (err) {
+        if (attempt === 5) throw err;
+        throw err;
+      }
+
+      if ([429, 500, 502, 503].includes(response.status)) {
+        if (attempt === 5) {
+          return response;
+        }
+        const cloned = response.clone();
+        let bodyText = '';
+        try {
+          bodyText = await cloned.text();
+        } catch {}
+
+        let delaySec = null;
+        const retryAfter = response.headers.get('Retry-After');
+        if (retryAfter) {
+          const parsed = Number(retryAfter);
+          if (!isNaN(parsed)) {
+            delaySec = parsed;
+          } else {
+            const dateVal = Date.parse(retryAfter);
+            if (!isNaN(dateVal)) {
+              delaySec = Math.max(0, Math.round((dateVal - Date.now()) / 1000));
+            }
+          }
+        }
+
+        if (delaySec === null && bodyText) {
+          const jsonMatch = bodyText.match(/"retryDelay"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"/i) || bodyText.match(/"retryDelay"\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+          if (jsonMatch) {
+            delaySec = Number(jsonMatch[1]);
+          } else {
+            const retryInMatch = bodyText.match(/retry\s+in\s+([0-9]+(?:\.[0-9]+)?)s/i) || bodyText.match(/retryDelay[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
+            if (retryInMatch) {
+              delaySec = Number(retryInMatch[1]);
+            }
+          }
+        }
+
+        let waitSec = 0;
+        if (delaySec !== null && !isNaN(delaySec)) {
+          waitSec = Math.round(delaySec + 2);
+        } else {
+          waitSec = defaultDelays[attempt - 1] || 90;
+        }
+
+        if (waitSec > 90) {
+          waitSec = 90;
+        }
+
+        const nextTry = attempt + 1;
+        logFn('system', `model busy, waiting ${waitSec}s (try ${nextTry} of 5)`);
+        await sleep(waitSec * 1000);
+        continue;
+      }
+
+      return response;
+    }
+  };
+}
+
 export function createGeminiModel(cfg = globalConfig) {
   return chatCompletionsModel({
     id: "gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: cfg.WATCH_MODEL,
-    apiKey: cfg.GEMINI_API_KEY
+    apiKey: cfg.GEMINI_API_KEY,
+    fetch: createRetryingFetch()
   });
 }
 
@@ -165,7 +236,7 @@ export function checkpointSaver(onEventCustom) {
 }
 
 export function createCrew({ config = globalConfig, model = createGeminiModel(globalConfig), exec = runExec, onEvent, log = defaultLog } = {}) {
-  const resolvedModel = typeof model === 'string' ? chatCompletionsModel({ id: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model, apiKey: config.GEMINI_API_KEY }) : model;
+  const resolvedModel = typeof model === 'string' ? chatCompletionsModel({ id: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model, apiKey: config.GEMINI_API_KEY, fetch: createRetryingFetch() }) : model;
 
   const tools = new ToolRegistry();
   tools.register(createScoutTool({ exec, log }));
@@ -189,22 +260,35 @@ export function createCrew({ config = globalConfig, model = createGeminiModel(gl
     }
   }
 
+  function handleWorkflowResult(res, actionName, logFn = defaultLog) {
+    const failedStep = res.failedNodeId || res.steps?.find(s => s.status === 'failed')?.nodeId;
+    if (res.status !== 'succeeded') {
+      if (failedStep === 'reporter') {
+        logFn('system', 'Reporter failed; package was already handled, using inspector result as note.');
+        const inspectorRes = res.nodes?.inspector?.content || res.steps?.find(s => s.nodeId === 'inspector')?.output;
+        const note = inspectorRes?.reason || inspectorRes?.outcome || 'Handled';
+        const decisionPkg = res.nodes?.mechanic?.content?.decision?.package || inspectorRes?.decision?.package;
+        if (decisionPkg) {
+          appendLedgerEntry({ package: decisionPkg, note });
+        }
+        return res;
+      }
+      const stepId = failedStep || 'unknown';
+      const errText = String(res.error || res.steps?.find(s => s.status === 'failed')?.error || res.message || '').slice(0, 200);
+      throw new Error(`Workflow ${actionName} failed at step ${stepId}: ${errText}`);
+    }
+    saveReporterNote(res);
+    return res;
+  }
+
   return {
     async run(input) {
       const res = await runner.run(wf, { input });
-      if (res.status !== 'succeeded') {
-        throw new Error(`Workflow run failed with status ${res.status}: ${res.error || JSON.stringify(res)}`);
-      }
-      saveReporterNote(res);
-      return res;
+      return handleWorkflowResult(res, 'run', log);
     },
     async resume(checkpoint, input) {
       const res = await runner.resume(wf, { input }, { checkpoint });
-      if (res.status !== 'succeeded') {
-        throw new Error(`Workflow resume failed with status ${res.status}: ${res.error || JSON.stringify(res)}`);
-      }
-      saveReporterNote(res);
-      return res;
+      return handleWorkflowResult(res, 'resume', log);
     }
   };
 }
