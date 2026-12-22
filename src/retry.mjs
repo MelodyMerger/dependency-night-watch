@@ -5,11 +5,11 @@ function parseDelay(response, bodyText) {
   const retryAfter = response.headers.get('Retry-After');
   if (retryAfter) {
     const parsed = Number(retryAfter);
-    if (!isNaN(parsed)) {
+    if (!Number.isNaN(parsed)) {
       delaySec = parsed;
     } else {
       const dateVal = Date.parse(retryAfter);
-      if (!isNaN(dateVal)) {
+      if (!Number.isNaN(dateVal)) {
         delaySec = Math.max(0, Math.round((dateVal - Date.now()) / 1000));
       }
     }
@@ -58,7 +58,7 @@ export function createRetryingFetch(baseFetch = globalThis.fetch, sleep = (ms) =
 
         const delaySec = parseDelay(response, bodyText);
         let waitSec = 0;
-        if (delaySec !== null && !isNaN(delaySec)) {
+        if (delaySec !== null && !Number.isNaN(delaySec)) {
           waitSec = Math.round(delaySec + 2);
         } else {
           waitSec = defaultDelays[attempt - 1] || 90;

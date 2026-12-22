@@ -20,8 +20,8 @@ import runMechanic from './mechanic.mjs';
 import inspect from './inspector.mjs';
 import { appendLedgerEntry, writeJson, dataPath } from './store.mjs';
 import { log as defaultLog } from './logger.mjs';
+import { createRetryingFetch } from './retry.mjs';
 
-export { createRetryingFetch } from './retry.mjs';
 
 export function createGeminiModel(cfg = globalConfig) {
   return chatCompletionsModel({

@@ -7,9 +7,9 @@ function isMajorBump(current, version) {
   if (!current || !version) return true;
   const currClean = current.replace(/^[^0-9]*/, '');
   const verClean = version.replace(/^[^0-9]*/, '');
-  const majorCurr = parseInt(currClean.split('.')[0], 10);
-  const majorVer = parseInt(verClean.split('.')[0], 10);
-  return !isNaN(majorCurr) && !isNaN(majorVer) && majorCurr !== majorVer;
+  const majorCurr = Number.parseInt(currClean.split('.')[0], 10);
+  const majorVer = Number.parseInt(verClean.split('.')[0], 10);
+  return !Number.isNaN(majorCurr) && !Number.isNaN(majorVer) && majorCurr !== majorVer;
 }
 
 export async function runMechanic({ targetDir, decision, scoutContent = [], exec = runExec, cfg = config }) {
@@ -85,7 +85,7 @@ export async function runMechanic({ targetDir, decision, scoutContent = [], exec
   // Otherwise, hand over to Tirion
   const testOutput = [testRes.stdout, testRes.stderr].filter(Boolean).join('\n') || '';
   const last1500 = testOutput.length > 1500 ? testOutput.slice(-1500) : testOutput;
-  const prompt = `The package ${decision.package} was updated from ${current} to ${decision.version} and is already installed. Do not install anything.
+  const prompt = `The package ${decision.package} was updated from ${current || 'an unknown version'} to ${decision.version} and is already installed. Do not install anything.
 
 If the tests are green and the code already uses the package correctly, change nothing. Change only code that ${decision.package} broke. Do not edit anything in test/. Do not touch version strings or other packages. Test output: ${last1500}
 

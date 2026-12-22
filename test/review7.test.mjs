@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert';
-import { createRetryingFetch } from '../src/crew.mjs';
+import { createRetryingFetch } from '../src/retry.mjs';
 import { renderReport } from '../src/report.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
