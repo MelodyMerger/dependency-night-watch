@@ -118,3 +118,75 @@ test('integration test: failed update leaves main unchanged and cleans up branch
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('integration test: inspect handles crash after merge (main already contains update)', async () => {
+  const { tmpDir, targetDir } = await setupTestRepo('night-watch-merged-');
+
+  fs.writeFileSync(path.join(targetDir, 'package.json'), JSON.stringify({
+    name: 'test-target',
+    version: '1.0.0',
+    dependencies: { lodash: '4.17.21' }
+  }, null, 2));
+  await runExec('git', ['add', 'package.json'], { cwd: targetDir });
+  await runExec('git', ['commit', '-m', 'Update lodash to 4.17.21 on main'], { cwd: targetDir });
+
+  const integrationExec = async (cmd, args, options) => {
+    if (cmd === 'npm' && args.includes('list')) {
+      return { code: 0, stdout: JSON.stringify({ dependencies: { lodash: { version: '4.17.21' } } }), stderr: '' };
+    }
+    if (cmd === 'npm' && args.includes('test')) {
+      return { code: 0, stdout: 'tests passed', stderr: '' };
+    }
+    return runExec(cmd, args, options);
+  };
+
+  const decision = { package: 'lodash', version: '4.17.21' };
+  const mechanicResult = { ok: true, branch: 'night-watch/lodash-4.17.21' };
+  const cfg = { SONAR_TOKEN: '', SONAR_PROJECT_KEY: '' };
+
+  const result = await inspect({ targetDir, decision, mechanic: mechanicResult, exec: integrationExec, cfg });
+
+  assert.strictEqual(result.outcome, 'updated');
+  assert.ok(result.commit);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('integration test: inspect handles crash after commit before merge (clean tree, branch ahead of main)', async () => {
+  const { tmpDir, targetDir } = await setupTestRepo('night-watch-committed-');
+
+  const branch = 'night-watch/lodash-4.17.21';
+  await runExec('git', ['checkout', '-b', branch], { cwd: targetDir });
+
+  fs.writeFileSync(path.join(targetDir, 'package.json'), JSON.stringify({
+    name: 'test-target',
+    version: '1.0.0',
+    dependencies: { lodash: '4.17.21' }
+  }, null, 2));
+  await runExec('git', ['add', 'package.json'], { cwd: targetDir });
+  await runExec('git', ['commit', '-m', 'Update lodash to 4.17.21'], { cwd: targetDir });
+
+  const integrationExec = async (cmd, args, options) => {
+    if (cmd === 'npm' && args.includes('list')) {
+      return { code: 0, stdout: JSON.stringify({ dependencies: { lodash: { version: '4.17.21' } } }), stderr: '' };
+    }
+    if (cmd === 'npm' && args.includes('test')) {
+      return { code: 0, stdout: 'tests passed', stderr: '' };
+    }
+    return runExec(cmd, args, options);
+  };
+
+  const decision = { package: 'lodash', version: '4.17.21' };
+  const mechanicResult = { ok: true, branch };
+  const cfg = { SONAR_TOKEN: '', SONAR_PROJECT_KEY: '' };
+
+  const result = await inspect({ targetDir, decision, mechanic: mechanicResult, exec: integrationExec, cfg });
+
+  assert.strictEqual(result.outcome, 'updated');
+  assert.ok(result.commit);
+
+  const branchRes = await runExec('git', ['branch', '--show-current'], { cwd: targetDir });
+  assert.strictEqual(branchRes.stdout.trim(), 'main');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

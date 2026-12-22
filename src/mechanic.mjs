@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 function isMajorBump(current, version) {
-  if (!current || !version) return false;
+  if (!current || !version) return true;
   const currClean = current.replace(/^[^0-9]*/, '');
   const verClean = version.replace(/^[^0-9]*/, '');
   const majorCurr = parseInt(currClean.split('.')[0], 10);
@@ -51,7 +51,7 @@ export async function runMechanic({ targetDir, decision, scoutContent = [], exec
 
   // Find scout entry for current and type
   const scoutPkg = scoutContent.find(p => p.name === decision.package) || {};
-  const current = scoutPkg.current || decision.current || '4.17.15';
+  const current = scoutPkg.current || decision.current;
   const type = scoutPkg.type || decision.type || 'dependencies';
 
   // Run npm install <pkg>@<version> --save-exact [--save-dev]
@@ -82,9 +82,9 @@ export async function runMechanic({ targetDir, decision, scoutContent = [], exec
   }
 
   // Otherwise, hand over to Tirion
-  const testOutput = testRes.stderr || testRes.stdout || '';
+  const testOutput = [testRes.stdout, testRes.stderr].filter(Boolean).join('\n') || '';
   const last1500 = testOutput.length > 1500 ? testOutput.slice(-1500) : testOutput;
-  const prompt = `The package ${decision.package} was updated from ${current} to ${decision.version} and is already installed. Do not install anything and do not change versions. Test output: ${last1500}. Check that the code in src and test still uses the package correctly, fix what broke, never weaken or delete a test, run npm test, do not commit.`;
+  const prompt = `The package ${decision.package} was updated from ${current || 'unknown'} to ${decision.version} and is already installed. Do not install anything and do not change versions. Test output: ${last1500}. Check that the code in src and test still uses the package correctly, fix what broke, never weaken or delete a test, run npm test, do not commit.`;
   
   const tirionBin = cfg.TIRION_BIN || 'tirion';
   const tirionModel = cfg.TIRION_MODEL || 'gemini-3.5-flash';

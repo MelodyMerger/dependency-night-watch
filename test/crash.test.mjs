@@ -131,3 +131,36 @@ test('crash during mechanic step and resume proves scout=1, triage=1, mechanic=2
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('runWorkflowCycle with checkpoint present resumes first without scout check', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'night-watch-cycle-resume-'));
+  const targetDir = path.join(tmpDir, 'target');
+  const workDir = path.join(tmpDir, 'state');
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.mkdirSync(workDir, { recursive: true });
+
+  let crewResumed = false;
+
+  const mockCrew = {
+    async resume(cp, input) {
+      crewResumed = true;
+      return { status: 'succeeded' };
+    },
+    async run(input) {
+      throw new Error('Should not run crew.run when resuming');
+    }
+  };
+
+  const { runWorkflowCycle } = await import('../src/night.mjs');
+  const config = (await import('../src/config.mjs')).default;
+  const originalTargetDir = config.TARGET_DIR;
+  config.TARGET_DIR = targetDir;
+
+  try {
+    await runWorkflowCycle(mockCrew, { nextNodeIds: ['reporter'] });
+    assert.ok(crewResumed, 'Crew resume should have been called');
+  } finally {
+    config.TARGET_DIR = originalTargetDir;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -45,3 +45,33 @@ test('store ledger helpers work correctly', () => {
 
   fs.unlinkSync(testLedger);
 });
+
+test('appendLedgerEntry replaces existing entry by package name rather than adding a duplicate', () => {
+  const testLedger = 'state/test-ledger-dup.json';
+  if (fs.existsSync(testLedger)) {
+    fs.unlinkSync(testLedger);
+  }
+
+  const entry1 = {
+    package: 'lodash',
+    version: '4.17.20',
+    outcome: 'failed'
+  };
+  const entry2 = {
+    package: 'lodash',
+    version: '4.17.21',
+    outcome: 'updated',
+    commit: 'xyz5678'
+  };
+
+  appendLedgerEntry(entry1, testLedger);
+  appendLedgerEntry(entry2, testLedger);
+
+  const ledger = readLedger(testLedger);
+  assert.strictEqual(ledger.packages.length, 1, 'Should have exactly 1 entry for lodash');
+  assert.strictEqual(ledger.packages[0].version, '4.17.21');
+  assert.strictEqual(ledger.packages[0].outcome, 'updated');
+  assert.strictEqual(ledger.packages[0].commit, 'xyz5678');
+
+  fs.unlinkSync(testLedger);
+});

@@ -44,21 +44,22 @@ function checkAndLogResume() {
   return resumeCheckpoint;
 }
 
-async function runWorkflowCycle(crew, resumeCheckpoint) {
+export async function runWorkflowCycle(crew, resumeCheckpoint) {
   const finished = getFinishedPackages();
-  const scoutPackages = await scout({ targetDir: config.TARGET_DIR, finished, exec: runExec });
-  if (scoutPackages.length === 0) {
-    log('system', 'nothing to update');
-    recordEvent({ kind: 'cycle.scout', message: 'nothing to update' });
-    writeReport();
-    return;
-  }
-
   const input = { targetDir: config.TARGET_DIR, finished };
-  log('system', resumeCheckpoint ? 'Resuming workflow cycle from checkpoint' : 'Starting new workflow cycle');
+
   if (resumeCheckpoint) {
+    log('system', 'Resuming workflow cycle from checkpoint');
     await crew.resume(resumeCheckpoint, input);
   } else {
+    const scoutPackages = await scout({ targetDir: config.TARGET_DIR, finished, exec: runExec });
+    if (scoutPackages.length === 0) {
+      log('system', 'nothing to update');
+      recordEvent({ kind: 'cycle.scout', message: 'nothing to update' });
+      writeReport();
+      return;
+    }
+    log('system', 'Starting new workflow cycle');
     await crew.run(input);
   }
 
